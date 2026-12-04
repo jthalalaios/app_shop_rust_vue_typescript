@@ -1,0 +1,8 @@
+# Edge hardening specific to Envoy Gateway (the Gateway API implementation the overlays use).
+# The GatewayClass itself is cluster scoped and installed once per cluster: see
+# scripts/kind-up.sh, or your platform's Envoy Gateway installation.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - client-traffic-policy.yaml

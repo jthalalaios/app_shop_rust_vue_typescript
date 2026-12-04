@@ -1,0 +1,15 @@
+# Secrets
+.env
+deploy/k8s/overlays/*/secrets/
+*.pem
+*.key
+
+# Build output
+rust-api/target/
+vue3-frontend/node_modules/
+vue3-frontend/dist/
+
+# Local
+.backup/
+.DS_Store
+*.log

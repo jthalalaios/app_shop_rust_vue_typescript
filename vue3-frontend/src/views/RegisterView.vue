@@ -1,0 +1,118 @@
+<script setup lang="ts">
+import { computed, reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+
+import { ApiError } from '@/api/http'
+import { safeRedirect } from '@/router'
+import { useAuthStore } from '@/stores/auth'
+import { useToastStore } from '@/stores/toast'
+
+const auth = useAuthStore()
+const toast = useToastStore()
+const route = useRoute()
+const router = useRouter()
+
+const form = reactive({ name: '', email: '', password: '', confirm: '' })
+const errors = ref<Record<string, string[]>>({})
+const error = ref('')
+const submitting = ref(false)
+
+const mismatch = computed(() => form.confirm.length > 0 && form.password !== form.confirm)
+const strength = computed(() => {
+  const p = form.password
+  let score = 0
+  if (p.length >= 10) score++
+  if (p.length >= 14) score++
+  if (/[a-z]/.test(p) && /[A-Z]/.test(p)) score++
+  if (/\d/.test(p)) score++
+  if (/[^A-Za-z0-9]/.test(p)) score++
+  return score
+})
+
+async function submit(): Promise<void> {
+  if (submitting.value || mismatch.value) return
+  submitting.value = true
+  errors.value = {}
+  error.value = ''
+  try {
+    await auth.register(form.name, form.email, form.password)
+    toast.success('Welcome to Shop! Your account is ready.')
+    void router.replace(safeRedirect(route.query.redirect))
+  } catch (err) {
+    if (err instanceof ApiError && err.isValidation) errors.value = err.errors
+    else error.value = err instanceof ApiError ? err.message : 'Network error.'
+  } finally {
+    submitting.value = false
+  }
+}
+
+const first = (field: string) => errors.value[field]?.[0]
+</script>
+
+<template>
+  <div class="container page auth-page">
+    <form class="card auth-card" novalidate @submit.prevent="submit">
+      <div class="card-body stack">
+        <div>
+          <h1>Create account</h1>
+          <p class="muted">It takes less than a minute.</p>
+        </div>
+        <p v-if="error" class="alert" role="alert">{{ error }}</p>
+        <div class="field">
+          <label for="name">Name</label>
+          <input id="name" v-model="form.name" class="input" autocomplete="name" required maxlength="100" :aria-invalid="!!first('name')" />
+          <p v-if="first('name')" class="field-error">{{ first('name') }}</p>
+        </div>
+        <div class="field">
+          <label for="email">Email</label>
+          <input id="email" v-model="form.email" class="input" type="email" autocomplete="email" required maxlength="254" :aria-invalid="!!first('email')" />
+          <p v-if="first('email')" class="field-error">{{ first('email') }}</p>
+        </div>
+        <div class="field">
+          <label for="password">Password</label>
+          <input id="password" v-model="form.password" class="input" type="password" autocomplete="new-password" required minlength="10" maxlength="128" :aria-invalid="!!first('password')" />
+          <div class="meter" :data-score="strength" aria-hidden="true"><span /></div>
+          <p v-if="first('password')" class="field-error">{{ first('password') }}</p>
+          <p v-else class="muted hint">At least 10 characters. A passphrase works great.</p>
+        </div>
+        <div class="field">
+          <label for="confirm">Confirm password</label>
+          <input id="confirm" v-model="form.confirm" class="input" type="password" autocomplete="new-password" required maxlength="128" :aria-invalid="mismatch" />
+          <p v-if="mismatch" class="field-error">Passwords do not match.</p>
+        </div>
+        <button class="btn btn-primary btn-lg btn-block" type="submit" :disabled="submitting || mismatch || form.password.length < 10">
+          {{ submitting ? 'Creating account…' : 'Create account' }}
+        </button>
+        <p class="muted center">
+          Already registered? <RouterLink :to="{ name: 'login', query: route.query }">Sign in</RouterLink>
+        </p>
+      </div>
+    </form>
+  </div>
+</template>
+
+<style scoped>
+.hint {
+  font-size: 0.82rem;
+}
+
+.meter {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.meter span {
+  display: block;
+  height: 100%;
+  width: 0;
+  transition: width 0.25s, background 0.25s;
+}
+
+.meter[data-score='1'] span { width: 20%; background: var(--danger); }
+.meter[data-score='2'] span { width: 45%; background: var(--warning); }
+.meter[data-score='3'] span { width: 65%; background: var(--warning); }
+.meter[data-score='4'] span { width: 85%; background: var(--success); }
+.meter[data-score='5'] span { width: 100%; background: var(--success); }
+</style>

@@ -1,0 +1,9 @@
+# In-cluster PostgreSQL and Redis, for local clusters and staging. Production uses managed
+# services instead (RDS / Cloud SQL, ElastiCache / Memorystore): leave this component out and
+# point DB_HOST / REDIS_HOST at them (see overlays/production).
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - postgres.yaml
+  - redis.yaml

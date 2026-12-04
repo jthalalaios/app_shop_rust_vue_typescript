@@ -1,0 +1,29 @@
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: shop-edge
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: shop
+  # Envoy appends the address it sees to X-Forwarded-For; the API trusts exactly that last hop
+  # (TRUSTED_PROXY_HOPS=1). With the LoadBalancer Service on externalTrafficPolicy: Local that
+  # address is the real client. Behind a CDN / L7 load balancer in front of Envoy, raise
+  # numTrustedHops here AND TRUSTED_PROXY_HOPS in app-config by the number of such hops.
+  clientIPDetection:
+    xForwardedFor:
+      numTrustedHops: 0
+  headers:
+    # Header smuggling: "X_Forwarded_For" must never be read as X-Forwarded-For upstream
+    withUnderscoresAction: RejectRequest
+  path:
+    # /api/..%2F style traversal is normalised before routing decisions
+    escapedSlashesAction: UnescapeAndRedirect
+  timeout:
+    http:
+      # Slowloris: a client gets 10s to send its request (the API caps bodies at 64 KB)
+      requestReceivedTimeout: 10s
+  connection:
+    connectionLimit:
+      value: 50000

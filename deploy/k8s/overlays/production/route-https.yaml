@@ -1,0 +1,25 @@
+# The app routes are served on HTTPS only, with HSTS on every response
+- op: replace
+  path: /spec/parentRefs
+  value:
+    - name: shop
+      sectionName: https
+- op: add
+  path: /spec/hostnames
+  value: ["app.example.com"]
+- op: add
+  path: /spec/rules/0/filters
+  value:
+    - type: ResponseHeaderModifier
+      responseHeaderModifier:
+        set:
+          - name: Strict-Transport-Security
+            value: max-age=31536000; includeSubDomains
+- op: add
+  path: /spec/rules/1/filters
+  value:
+    - type: ResponseHeaderModifier
+      responseHeaderModifier:
+        set:
+          - name: Strict-Transport-Security
+            value: max-age=31536000; includeSubDomains

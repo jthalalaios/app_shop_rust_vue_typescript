@@ -1,0 +1,6 @@
+# Build context is the repository root; only the Rust crate is needed
+*
+!rust-api/
+rust-api/target
+rust-api/.env*
+**/.DS_Store

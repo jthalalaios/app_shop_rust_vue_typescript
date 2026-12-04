@@ -1,0 +1,9 @@
+# Build context is the repository root; only the SPA sources and its nginx config are needed
+*
+!vue3-frontend/
+!deploy/docker/frontend-nginx.conf
+vue3-frontend/node_modules
+vue3-frontend/dist
+vue3-frontend/logs
+vue3-frontend/.env*
+**/.DS_Store

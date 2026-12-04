@@ -1,0 +1,85 @@
+//! routes/api.php: every endpoint, its middleware and the permission that guards it.
+//!
+//! All under /api/v1. Groups:
+//!   public          storefront + credentials (rate limited per IP / account)
+//!   auth            any signed-in user (bearer token)
+//!   can:<perm>      back office, gated per permission (operators / admins)
+
+use axum::{
+    Router,
+    middleware::from_fn_with_state,
+    routing::{get, patch, post, put},
+};
+
+use crate::{
+    http::{
+        controllers::{admin, auth, catalog, orders},
+        middleware::auth::{authenticate, require_permission},
+    },
+    policies::Permission,
+    state::AppState,
+};
+
+/// `->middleware('can:...')` for a group of routes
+fn can(router: Router<AppState>, permission: Permission) -> Router<AppState> {
+    router.route_layer(from_fn_with_state(permission, require_permission))
+}
+
+pub fn routes(state: AppState) -> Router<AppState> {
+    let public = Router::new()
+        .route("/auth/register", post(auth::register))
+        .route("/auth/login", post(auth::login))
+        .route("/categories", get(catalog::categories))
+        .route("/products", get(catalog::products))
+        .route("/products/{id}", get(catalog::product));
+
+    // Any authenticated user; handlers check ownership (policies)
+    let account = Router::new()
+        .route("/auth/me", get(auth::me))
+        .route("/auth/profile", get(auth::profile))
+        .route("/auth/logout", post(auth::logout))
+        .route("/auth/logout-all", post(auth::logout_all))
+        .route("/auth/password", put(auth::change_password))
+        .route("/orders", get(orders::index).post(orders::store))
+        .route("/orders/{id}", get(orders::show))
+        .route("/orders/{id}/cancel", post(orders::cancel));
+
+    let catalog_admin = can(
+        Router::new()
+            .route("/admin/products", get(admin::products::index).post(admin::products::store))
+            .route(
+                "/admin/products/{id}",
+                get(admin::products::show).put(admin::products::update).delete(admin::products::destroy),
+            )
+            .route("/admin/categories", get(admin::categories::index).post(admin::categories::store))
+            .route("/admin/categories/{id}", put(admin::categories::update).delete(admin::categories::destroy)),
+        Permission::CatalogManage,
+    );
+
+    let orders_view = can(
+        Router::new().route("/admin/orders", get(admin::orders::index)).route("/admin/orders/{id}", get(admin::orders::show)),
+        Permission::OrdersViewAll,
+    );
+    let orders_manage = can(
+        Router::new().route("/admin/orders/{id}/status", patch(admin::orders::update_status)),
+        Permission::OrdersUpdateStatus,
+    );
+
+    let dashboard = can(Router::new().route("/admin/dashboard", get(admin::dashboard::stats)), Permission::DashboardView);
+
+    let users_view = can(Router::new().route("/admin/users", get(admin::users::index)), Permission::UsersView);
+    let users_manage = can(Router::new().route("/admin/users/{id}", patch(admin::users::update)), Permission::UsersManage);
+
+    let authenticated = Router::new()
+        .merge(account)
+        .merge(catalog_admin)
+        .merge(orders_view)
+        .merge(orders_manage)
+        .merge(dashboard)
+        .merge(users_view)
+        .merge(users_manage)
+        // Outermost on this group: runs before every `can` layer above
+        .route_layer(from_fn_with_state(state, authenticate));
+
+    Router::new().merge(public).merge(authenticated)
+}

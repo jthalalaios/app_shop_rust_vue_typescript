@@ -1,0 +1,40 @@
+# Load balancer: Kubernetes Gateway API. The Gateway's implementation (Envoy Gateway in the
+# overlays) provisions the cloud / L4 load balancer and the Envoy proxies behind it.
+#
+# One origin for everything, so the SPA needs no CORS and shares the page's TLS:
+#   /api  -> api      (REST API: /api/v1/*; /api/health and /api/ready are probe endpoints)
+#   /     -> frontend (SPA)
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: shop
+spec:
+  gatewayClassName: eg
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Same
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: shop
+spec:
+  parentRefs:
+    - name: shop
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: /api }
+      backendRefs:
+        - name: api
+          port: 8080
+      timeouts:
+        request: 35s
+    - matches:
+        - path: { type: PathPrefix, value: / }
+      backendRefs:
+        - name: frontend
+          port: 8080

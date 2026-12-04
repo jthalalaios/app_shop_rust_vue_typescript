@@ -1,0 +1,32 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: shop
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: shop
+    includeSelectors: false
+    includeTemplates: true
+
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - api.yaml
+  - frontend.yaml
+  - gateway.yaml
+  - networkpolicies.yaml
+
+configMapGenerator:
+  - name: app-config
+    envs:
+      - app-config.env
+
+# app-secrets is created by the overlay (secretGenerator) or by your secret manager
+# (e.g. External Secrets Operator); keys: see overlays/local/secrets.example.env
+
+images:
+  - name: shop/api
+    newTag: latest
+  - name: shop/frontend
+    newTag: latest
