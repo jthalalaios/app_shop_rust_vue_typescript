@@ -56,3 +56,6 @@ scripts/         end-to-end API smoke test
 - [deploy/k8s/README.md](deploy/k8s/README.md): Kubernetes architecture, deployment and capacity
 
 > Payments are not integrated: orders start as `pending` and staff confirm them.
+>
+> Used Opus 5.5
+
