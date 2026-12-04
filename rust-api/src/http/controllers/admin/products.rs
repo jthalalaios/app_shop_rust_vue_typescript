@@ -13,7 +13,7 @@ use crate::{
     },
     models::{
         category::Category,
-        product::{Product, ProductInput, Visibility},
+        product::{Product, ProductInput, UpdateOutcome, Visibility},
     },
     state::AppState,
     support::{
@@ -36,7 +36,7 @@ pub async fn invalidate_catalog(state: &AppState, product_id: Option<i64>) {
 
 async fn input(state: &AppState, req: ProductRequest) -> AppResult<ProductInput> {
     if !Category::exists(&state.db, req.category_id).await? {
-        return Err(AppError::field("category_id", "The selected category is invalid."));
+        return Err(AppError::field("category_id", "validation.category_invalid"));
     }
     Ok(ProductInput {
         category_id: req.category_id,
@@ -54,7 +54,7 @@ async fn input(state: &AppState, req: ProductRequest) -> AppResult<ProductInput>
 fn map_fk(err: sqlx::Error) -> AppError {
     match &err {
         sqlx::Error::Database(db) if db.is_foreign_key_violation() => {
-            AppError::field("category_id", "The selected category is invalid.")
+            AppError::field("category_id", "validation.category_invalid")
         }
         _ => err.into(),
     }
@@ -93,9 +93,13 @@ pub async fn update(
     Id(id): Id,
     ValidatedJson(req): ValidatedJson<ProductRequest>,
 ) -> AppResult<Json<Product>> {
+    let expected_version = req.version;
     let input = input(&state, req).await?;
-    if !Product::update(&state.db, id, &input).await.map_err(map_fk)? {
-        return Err(AppError::NotFound);
+    match Product::update(&state.db, id, &input, expected_version).await.map_err(map_fk)? {
+        UpdateOutcome::Updated => {}
+        UpdateOutcome::Missing => return Err(AppError::NotFound),
+        // Someone else saved, or a checkout took stock, since this form was loaded
+        UpdateOutcome::Stale => return Err(AppError::conflict("products.stale")),
     }
     invalidate_catalog(&state, Some(id)).await;
     tracing::info!(user_id = user.id, product_id = id, "product updated");

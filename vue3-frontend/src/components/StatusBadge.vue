@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 
 import type { OrderStatus } from '@/api/types'
+import { orderStatusLabel } from '@/i18n/labels'
 
 const props = defineProps<{ status: OrderStatus }>()
 
@@ -18,7 +19,7 @@ const variant = computed(
 </script>
 
 <template>
-  <span class="badge" :class="variant">{{ status }}</span>
+  <span class="badge" :class="variant">{{ orderStatusLabel(status) }}</span>
 </template>
 
 <style scoped>

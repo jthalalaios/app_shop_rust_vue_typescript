@@ -104,5 +104,10 @@ export const useCartStore = defineStore('cart', () => {
     lines.value = []
   }
 
-  return { lines, count, subtotalCents, checkoutKey, add, setQuantity, remove, clear, maxFor }
+  /** The order changed in another way (e.g. the payment currency): a new checkout, not a retry */
+  function renewCheckoutKey(): void {
+    checkoutKey.value = newKey()
+  }
+
+  return { lines, count, subtotalCents, checkoutKey, add, setQuantity, remove, clear, maxFor, renewCheckoutKey }
 })

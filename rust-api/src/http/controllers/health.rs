@@ -19,8 +19,12 @@ pub async fn ready(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
     let status = if database && redis { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
     (
         status,
-        Json(
-            json!({ "status": if status == StatusCode::OK { "ok" } else { "unavailable" }, "database": database, "redis": redis }),
-        ),
+        Json(json!({
+            "status": if status == StatusCode::OK { "ok" } else { "unavailable" },
+            "database": database,
+            "redis": redis,
+            // Open WebSockets on this replica (capacity planning / connection draining)
+            "websockets": state.hub.connection_count(),
+        })),
     )
 }

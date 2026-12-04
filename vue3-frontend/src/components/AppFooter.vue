@@ -5,11 +5,11 @@ const year = new Date().getFullYear()
 <template>
   <footer class="footer">
     <div class="container footer-inner">
-      <span>© {{ year }} Shop</span>
-      <nav class="row" aria-label="Footer">
-        <RouterLink to="/products">Products</RouterLink>
-        <RouterLink to="/orders">Orders</RouterLink>
-        <RouterLink to="/account">Account</RouterLink>
+      <span>© {{ year }} {{ $t('app.name') }}</span>
+      <nav class="row" :aria-label="$t('nav.footer')">
+        <RouterLink to="/products">{{ $t('nav.products') }}</RouterLink>
+        <RouterLink to="/orders">{{ $t('nav.orders') }}</RouterLink>
+        <RouterLink to="/account">{{ $t('nav.account') }}</RouterLink>
       </nav>
     </div>
   </footer>

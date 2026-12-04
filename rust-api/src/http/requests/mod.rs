@@ -9,10 +9,14 @@ use crate::{
     models::{
         order::OrderStatus,
         product::{ProductSort, Visibility},
+        support::{ConversationStatus, SupportScope},
     },
     policies::Role,
     services::passwords::{MAX_LENGTH as PW_MAX, MIN_LENGTH as PW_MIN},
-    support::validation::{FormRequest, trim, trim_opt},
+    support::{
+        i18n::Locale,
+        validation::{FormRequest, sanitize_text, trim, trim_opt},
+    },
 };
 
 // ------------------------------------------------------------------------------- auth
@@ -20,14 +24,11 @@ use crate::{
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct RegisterRequest {
-    #[validate(length(min = 2, max = 100, message = "The name must be between 2 and 100 characters."))]
+    #[validate(length(min = 2, max = 100, message = "validation.name_between"))]
     pub name: String,
-    #[validate(
-        email(message = "The email must be a valid email address."),
-        length(max = 254, message = "The email may not be longer than 254 characters.")
-    )]
+    #[validate(email(message = "validation.email_invalid"), length(max = 254, message = "validation.email_max"))]
     pub email: String,
-    #[validate(length(min = PW_MIN, max = PW_MAX, message = "The password must be between 10 and 128 characters."))]
+    #[validate(length(min = PW_MIN, max = PW_MAX, message = "validation.password_between"))]
     pub password: String,
 }
 
@@ -41,12 +42,12 @@ impl FormRequest for RegisterRequest {
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct LoginRequest {
-    #[validate(length(min = 3, max = 254, message = "The email field is required."))]
+    #[validate(length(min = 3, max = 254, message = "validation.email_required"))]
     pub email: String,
-    #[validate(length(min = 1, max = PW_MAX, message = "The password field is required."))]
+    #[validate(length(min = 1, max = PW_MAX, message = "validation.password_required"))]
     pub password: String,
     /// Label for the token ("Chrome on Windows"), shown nowhere sensitive
-    #[validate(length(max = 100, message = "The device name may not be longer than 100 characters."))]
+    #[validate(length(max = 100, message = "validation.device_name_max"))]
     pub device_name: Option<String>,
 }
 
@@ -60,13 +61,86 @@ impl FormRequest for LoginRequest {
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ChangePasswordRequest {
-    #[validate(length(min = 1, max = PW_MAX, message = "The current password field is required."))]
-    pub current_password: String,
-    #[validate(length(min = PW_MIN, max = PW_MAX, message = "The password must be between 10 and 128 characters."))]
+    /// Required when the account already has a password (accounts created with Google may
+    /// set their first password without one)
+    #[validate(length(min = 1, max = PW_MAX, message = "validation.current_password_required"))]
+    pub current_password: Option<String>,
+    #[validate(length(min = PW_MIN, max = PW_MAX, message = "validation.password_between"))]
     pub password: String,
 }
 
 impl FormRequest for ChangePasswordRequest {}
+
+fn currency_code(code: &str) -> Result<(), ValidationError> {
+    if code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase()) {
+        Ok(())
+    } else {
+        Err(ValidationError::new("currency").with_message("validation.currency_invalid".into()))
+    }
+}
+
+/// UI preferences that follow the user across devices
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct UpdatePreferencesRequest {
+    pub locale: Option<Locale>,
+    #[validate(custom(function = "currency_code"))]
+    pub currency: Option<String>,
+}
+
+impl FormRequest for UpdatePreferencesRequest {
+    fn prepare(&mut self) {
+        trim_opt(&mut self.currency);
+        if let Some(c) = self.currency.as_mut() {
+            c.make_ascii_uppercase();
+        }
+    }
+}
+
+/// `/auth/google/redirect?redirect=/orders/12`: where to land after signing in
+#[derive(Debug, Deserialize, Validate)]
+pub struct GoogleRedirectQuery {
+    #[validate(length(max = 500, message = "validation.redirect_invalid"))]
+    pub redirect: Option<String>,
+    /// Link ticket (`POST /auth/google/link`): link Google to the signed-in account
+    #[validate(length(max = 100))]
+    pub link: Option<String>,
+    /// Interface language for Google's consent screen and for a new account
+    #[validate(length(max = 10))]
+    pub lang: Option<String>,
+}
+
+impl FormRequest for GoogleRedirectQuery {}
+
+/// Google's callback. Not `deny_unknown_fields`: Google adds parameters of its own
+/// (`scope`, `authuser`, `prompt`, `hd`, ...).
+#[derive(Debug, Deserialize, Validate)]
+pub struct GoogleCallbackQuery {
+    #[validate(length(max = 2048))]
+    pub code: Option<String>,
+    #[validate(length(max = 256))]
+    pub state: Option<String>,
+    #[validate(length(max = 256))]
+    pub error: Option<String>,
+}
+
+impl FormRequest for GoogleCallbackQuery {}
+
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct GoogleExchangeRequest {
+    #[validate(length(min = 20, max = 100, message = "auth.oauth.code_invalid"))]
+    pub code: String,
+    #[validate(length(max = 100, message = "validation.device_name_max"))]
+    pub device_name: Option<String>,
+}
+
+impl FormRequest for GoogleExchangeRequest {
+    fn prepare(&mut self) {
+        trim(&mut self.code);
+        trim_opt(&mut self.device_name);
+    }
+}
 
 // ---------------------------------------------------------------------------- catalog
 
@@ -75,13 +149,13 @@ impl FormRequest for ChangePasswordRequest {}
 pub struct ProductIndexQuery {
     pub page: Option<u32>,
     pub per_page: Option<u32>,
-    #[validate(length(max = 100, message = "The search may not be longer than 100 characters."))]
+    #[validate(length(max = 100, message = "validation.search_max"))]
     pub search: Option<String>,
-    #[validate(range(min = 1, message = "The category is invalid."))]
+    #[validate(range(min = 1, message = "validation.category_invalid"))]
     pub category_id: Option<i64>,
-    #[validate(range(min = 0, message = "The minimum price must be positive."))]
+    #[validate(range(min = 0, message = "validation.min_price_positive"))]
     pub min_price: Option<i64>,
-    #[validate(range(min = 0, message = "The maximum price must be positive."))]
+    #[validate(range(min = 0, message = "validation.max_price_positive"))]
     pub max_price: Option<i64>,
     pub in_stock: Option<bool>,
     pub sort: Option<ProductSort>,
@@ -99,34 +173,31 @@ fn https_url(url: &str) -> Result<(), ValidationError> {
     let ok = url.starts_with("https://")
         && url.len() > "https://".len()
         && !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '<' || c == '>');
-    if ok {
-        Ok(())
-    } else {
-        Err(ValidationError::new("https_url").with_message("The image URL must be a valid https:// address.".into()))
-    }
+    if ok { Ok(()) } else { Err(ValidationError::new("https_url").with_message("validation.image_url_https".into())) }
 }
 
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ProductRequest {
-    #[validate(range(min = 1, message = "The category field is required."))]
+    #[validate(range(min = 1, message = "validation.category_required"))]
     pub category_id: i64,
-    #[validate(length(min = 2, max = 200, message = "The name must be between 2 and 200 characters."))]
+    #[validate(length(min = 2, max = 200, message = "validation.product_name_between"))]
     pub name: String,
-    #[validate(length(max = 5000, message = "The description may not be longer than 5000 characters."))]
+    #[validate(length(max = 5000, message = "validation.description_max"))]
     #[serde(default)]
     pub description: String,
-    #[validate(range(min = 0, max = 100_000_000, message = "The price must be between 0 and 1,000,000.00."))]
+    #[validate(range(min = 0, max = 100_000_000, message = "validation.price_between"))]
     pub price_cents: i64,
-    #[validate(range(min = 0, max = 1_000_000, message = "The stock must be between 0 and 1,000,000."))]
+    #[validate(range(min = 0, max = 1_000_000, message = "validation.stock_between"))]
     pub stock: i32,
-    #[validate(
-        length(max = 2048, message = "The image URL may not be longer than 2048 characters."),
-        custom(function = "https_url")
-    )]
+    #[validate(length(max = 2048, message = "validation.image_url_max"), custom(function = "https_url"))]
     pub image_url: Option<String>,
     #[serde(default = "default_true")]
     pub is_active: bool,
+    /// Optimistic lock: the `version` the edit form was loaded at. Updates made from a stale
+    /// form are refused with 409 instead of overwriting newer data (stock sold meanwhile).
+    #[validate(range(min = 1, message = "validation.version_invalid"))]
+    pub version: Option<i32>,
 }
 
 fn default_true() -> bool {
@@ -144,7 +215,7 @@ impl FormRequest for ProductRequest {
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct CategoryRequest {
-    #[validate(length(min = 2, max = 100, message = "The name must be between 2 and 100 characters."))]
+    #[validate(length(min = 2, max = 100, message = "validation.category_name_between"))]
     pub name: String,
 }
 
@@ -160,31 +231,38 @@ impl FormRequest for CategoryRequest {
 #[derive(Debug, Deserialize, Serialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct OrderLineRequest {
-    #[validate(range(min = 1, message = "The product is invalid."))]
+    #[validate(range(min = 1, message = "validation.product_invalid"))]
     pub product_id: i64,
-    #[validate(range(min = 1, max = 100, message = "The quantity must be between 1 and 100."))]
+    #[validate(range(min = 1, max = 100, message = "validation.quantity_between"))]
     pub quantity: i32,
 }
 
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct CreateOrderRequest {
-    #[validate(length(min = 1, max = 50, message = "An order must contain between 1 and 50 products."), nested)]
+    #[validate(length(min = 1, max = 50, message = "validation.items_between"), nested)]
     pub items: Vec<OrderLineRequest>,
-    #[validate(length(min = 2, max = 100, message = "The name must be between 2 and 100 characters."))]
+    #[validate(length(min = 2, max = 100, message = "validation.shipping_name_between"))]
     pub shipping_name: String,
-    #[validate(length(min = 5, max = 255, message = "The address must be between 5 and 255 characters."))]
+    #[validate(length(min = 5, max = 255, message = "validation.address_between"))]
     pub shipping_address: String,
-    #[validate(length(min = 2, max = 100, message = "The city must be between 2 and 100 characters."))]
+    #[validate(length(min = 2, max = 100, message = "validation.city_between"))]
     pub shipping_city: String,
-    #[validate(length(min = 2, max = 20, message = "The postal code must be between 2 and 20 characters."))]
+    #[validate(length(min = 2, max = 20, message = "validation.postal_code_between"))]
     pub shipping_postal_code: String,
-    #[validate(length(max = 500, message = "The notes may not be longer than 500 characters."))]
+    #[validate(length(max = 500, message = "validation.notes_max"))]
     pub notes: Option<String>,
+    /// Checkout currency (ISO 4217); the base currency (EUR) when omitted
+    #[validate(custom(function = "currency_code"))]
+    pub currency: Option<String>,
 }
 
 impl FormRequest for CreateOrderRequest {
     fn prepare(&mut self) {
+        trim_opt(&mut self.currency);
+        if let Some(c) = self.currency.as_mut() {
+            c.make_ascii_uppercase();
+        }
         trim(&mut self.shipping_name);
         trim(&mut self.shipping_address);
         trim(&mut self.shipping_city);
@@ -199,7 +277,7 @@ pub struct OrderIndexQuery {
     pub page: Option<u32>,
     pub per_page: Option<u32>,
     pub status: Option<OrderStatus>,
-    #[validate(length(max = 254, message = "The email may not be longer than 254 characters."))]
+    #[validate(length(max = 254, message = "validation.email_max"))]
     pub email: Option<String>,
 }
 
@@ -224,7 +302,7 @@ impl FormRequest for UpdateOrderStatusRequest {}
 pub struct UserIndexQuery {
     pub page: Option<u32>,
     pub per_page: Option<u32>,
-    #[validate(length(max = 100, message = "The search may not be longer than 100 characters."))]
+    #[validate(length(max = 100, message = "validation.search_max"))]
     pub search: Option<String>,
     pub role: Option<Role>,
     pub is_active: Option<bool>,
@@ -244,3 +322,121 @@ pub struct UpdateUserRequest {
 }
 
 impl FormRequest for UpdateUserRequest {}
+
+// ------------------------------------------------------------------------- currencies
+
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateCurrencyRequest {
+    pub is_active: bool,
+}
+
+impl FormRequest for UpdateCurrencyRequest {}
+
+// ------------------------------------------------------------------------------- chat
+
+pub const CHAT_MAX_CHARS: u64 = 500;
+pub const SUPPORT_MAX_CHARS: u64 = 2000;
+
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct ChatHistoryQuery {
+    /// Messages strictly older than this id (infinite scroll upwards)
+    #[validate(range(min = 1, message = "validation.cursor_invalid"))]
+    pub before: Option<i64>,
+    #[validate(range(min = 1, max = 100, message = "validation.limit_between"))]
+    pub limit: Option<u32>,
+}
+
+impl FormRequest for ChatHistoryQuery {}
+
+/// A global chat message (WebSocket `chat.send`)
+#[derive(Debug, Deserialize, Validate)]
+pub struct ChatMessageRequest {
+    #[validate(length(min = 1, max = CHAT_MAX_CHARS, message = "validation.chat_body_between"))]
+    pub body: String,
+}
+
+impl FormRequest for ChatMessageRequest {
+    fn prepare(&mut self) {
+        sanitize_text(&mut self.body);
+    }
+}
+
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct MuteRequest {
+    #[validate(range(min = 1, message = "validation.user_invalid"))]
+    pub user_id: i64,
+    /// Omitted: until a moderator unmutes. At most 30 days.
+    #[validate(range(min = 1, max = 43_200, message = "validation.mute_minutes_between"))]
+    pub minutes: Option<u32>,
+    #[validate(length(max = 200, message = "validation.reason_max"))]
+    pub reason: Option<String>,
+}
+
+impl FormRequest for MuteRequest {
+    fn prepare(&mut self) {
+        if let Some(reason) = self.reason.as_mut() {
+            sanitize_text(reason);
+        }
+        trim_opt(&mut self.reason);
+    }
+}
+
+// ---------------------------------------------------------------------------- support
+
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct OpenSupportRequest {
+    #[validate(range(min = 1, message = "validation.order_invalid"))]
+    pub order_id: i64,
+    #[validate(length(min = 1, max = 500, message = "validation.support_subject_between"))]
+    pub message: String,
+}
+
+impl FormRequest for OpenSupportRequest {
+    fn prepare(&mut self) {
+        sanitize_text(&mut self.message);
+    }
+}
+
+/// A message in a support conversation (WebSocket `support.send`)
+#[derive(Debug, Deserialize, Validate)]
+pub struct SupportMessageRequest {
+    #[validate(range(min = 1, message = "validation.conversation_invalid"))]
+    pub conversation_id: i64,
+    #[validate(length(min = 1, max = SUPPORT_MAX_CHARS, message = "validation.support_body_between"))]
+    pub body: String,
+}
+
+impl FormRequest for SupportMessageRequest {
+    fn prepare(&mut self) {
+        sanitize_text(&mut self.body);
+    }
+}
+
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct SupportIndexQuery {
+    pub page: Option<u32>,
+    pub per_page: Option<u32>,
+    /// Staff only: `queue` (waiting), `mine` (accepted by me), `all`
+    pub scope: Option<SupportScope>,
+    pub status: Option<ConversationStatus>,
+}
+
+impl FormRequest for SupportIndexQuery {}
+
+// -------------------------------------------------------------------------- realtime
+
+#[derive(Debug, Deserialize, Validate)]
+pub struct WebSocketQuery {
+    #[validate(length(min = 20, max = 100, message = "realtime.ticket_invalid"))]
+    pub ticket: String,
+    /// The SPA's current language: errors on the socket are sent in it
+    #[validate(length(max = 10))]
+    pub lang: Option<String>,
+}
+
+impl FormRequest for WebSocketQuery {}

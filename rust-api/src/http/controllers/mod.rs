@@ -1,8 +1,14 @@
 pub mod admin;
 pub mod auth;
 pub mod catalog;
+pub mod chat;
+pub mod currencies;
 pub mod health;
+pub mod meta;
+pub mod oauth;
 pub mod orders;
+pub mod realtime;
+pub mod support;
 
 use axum::{
     extract::{FromRequestParts, Path},

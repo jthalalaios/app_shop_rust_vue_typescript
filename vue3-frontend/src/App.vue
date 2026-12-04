@@ -5,7 +5,7 @@ import ToastHost from '@/components/ToastHost.vue'
 </script>
 
 <template>
-  <a class="skip-link" href="#main">Skip to content</a>
+  <a class="skip-link" href="#main">{{ $t('app.skip') }}</a>
   <AppHeader />
   <main id="main">
     <RouterView v-slot="{ Component }">

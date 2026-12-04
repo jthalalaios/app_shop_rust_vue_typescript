@@ -58,7 +58,7 @@ impl RateLimiter {
     pub async fn hit(&self, name: &str, max: u64, window_secs: u64, on_error: OnError) -> AppResult<()> {
         match self.check(name, max, window_secs).await {
             Ok(d) if d.allowed => Ok(()),
-            Ok(d) => Err(AppError::TooManyRequests { retry_after: d.retry_after }),
+            Ok(d) => Err(AppError::TooManyRequests { retry_after: d.retry_after, message: None }),
             Err(e) => {
                 tracing::error!(limiter = name, error = %e, "rate limiter unavailable");
                 match on_error {

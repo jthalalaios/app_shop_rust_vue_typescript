@@ -3,6 +3,7 @@
 #
 # One origin for everything, so the SPA needs no CORS and shares the page's TLS:
 #   /api  -> api      (REST API: /api/v1/*; /api/health and /api/ready are probe endpoints)
+#   /api/v1/ws -> api (WebSocket; an Exact match wins over the /api prefix, whatever the order)
 #   /     -> frontend (SPA)
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
@@ -38,3 +39,12 @@ spec:
       backendRefs:
         - name: frontend
           port: 8080
+    # Kept last: overlays patch rules 0 and 1 by index. Long-lived connections, so no request
+    # timeout ("0s" disables it); the API pings every 25 s and drops idle sockets after 70 s.
+    - matches:
+        - path: { type: Exact, value: /api/v1/ws }
+      backendRefs:
+        - name: api
+          port: 8080
+      timeouts:
+        request: 0s

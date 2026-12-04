@@ -2,11 +2,14 @@
 import { computed, onMounted, ref } from 'vue'
 
 import { adminApi } from '@/api'
-import type { DashboardStats } from '@/api/types'
+import type { DashboardStats, OrderStatus } from '@/api/types'
+import { formatNumber, t } from '@/i18n'
+import { orderStatusLabel } from '@/i18n/labels'
+import { useCurrencyStore } from '@/stores/currency'
 import { useToastStore } from '@/stores/toast'
-import { formatMoney } from '@/utils/format'
 
 const toast = useToastStore()
+const currency = useCurrencyStore()
 const stats = ref<DashboardStats | null>(null)
 
 onMounted(async () => {
@@ -21,17 +24,38 @@ const tiles = computed(() => {
   const s = stats.value
   if (!s) return []
   return [
-    { label: 'Revenue', value: formatMoney(s.revenue_cents), hint: 'paid, shipped and delivered', tone: 'primary' },
-    { label: 'Orders', value: s.orders_total.toLocaleString(), hint: `${s.orders_pending.toLocaleString()} pending`, tone: 'info' },
-    { label: 'Customers', value: s.users_total.toLocaleString(), hint: `+${s.users_new_7d.toLocaleString()} this week`, tone: 'success' },
-    { label: 'Products', value: s.products_active.toLocaleString(), hint: `${s.products_low_stock} low on stock`, tone: s.products_low_stock ? 'warning' : 'success' },
+    // Revenue is in the base currency: orders in other currencies count at their base amount
+    {
+      label: t('admin.dashboard.revenue'),
+      value: currency.formatBase(s.revenue_cents),
+      hint: t('admin.dashboard.revenue_hint', { base: currency.baseCode }),
+      tone: 'primary',
+    },
+    {
+      label: t('admin.dashboard.orders'),
+      value: formatNumber(s.orders_total),
+      hint: t('admin.dashboard.pending_hint', { count: formatNumber(s.orders_pending) }),
+      tone: 'info',
+    },
+    {
+      label: t('admin.dashboard.customers'),
+      value: formatNumber(s.users_total),
+      hint: t('admin.dashboard.week_hint', { count: formatNumber(s.users_new_7d) }),
+      tone: 'success',
+    },
+    {
+      label: t('admin.dashboard.products'),
+      value: formatNumber(s.products_active),
+      hint: t('admin.dashboard.low_stock_hint', { count: formatNumber(s.products_low_stock) }),
+      tone: s.products_low_stock ? 'warning' : 'success',
+    },
   ]
 })
 
 const statusRows = computed(() => {
   const s = stats.value
   if (!s) return []
-  const rows = [
+  const rows: { status: OrderStatus; count: number }[] = [
     { status: 'pending', count: s.orders_pending },
     { status: 'paid', count: s.orders_paid },
     { status: 'shipped', count: s.orders_shipped },
@@ -47,8 +71,8 @@ const statusRows = computed(() => {
   <div>
     <div class="page-head">
       <div>
-        <h1>Dashboard</h1>
-        <p class="muted">Store health at a glance (refreshed every 30 seconds).</p>
+        <h1>{{ $t('titles.dashboard') }}</h1>
+        <p class="muted">{{ $t('admin.dashboard.lead') }}</p>
       </div>
     </div>
 
@@ -56,20 +80,20 @@ const statusRows = computed(() => {
       <template v-if="!stats">
         <div v-for="i in 4" :key="i" class="skeleton" style="height: 112px; border-radius: 14px" />
       </template>
-      <div v-for="t in tiles" v-else :key="t.label" class="tile card" :class="t.tone">
-        <span class="muted label">{{ t.label }}</span>
-        <strong class="value">{{ t.value }}</strong>
-        <span class="muted hint">{{ t.hint }}</span>
+      <div v-for="tile in tiles" v-else :key="tile.label" class="tile card" :class="tile.tone">
+        <span class="muted label">{{ tile.label }}</span>
+        <strong class="value">{{ tile.value }}</strong>
+        <span class="muted hint">{{ tile.hint }}</span>
       </div>
     </div>
 
     <section v-if="stats" class="card">
       <div class="card-body">
-        <h2 class="card-title">Orders by status</h2>
+        <h2 class="card-title">{{ $t('admin.dashboard.by_status') }}</h2>
         <div v-for="r in statusRows" :key="r.status" class="bar-row">
-          <span class="bar-label">{{ r.status }}</span>
+          <span class="bar-label">{{ orderStatusLabel(r.status) }}</span>
           <div class="bar"><span :style="{ width: `${r.pct}%` }" /></div>
-          <span class="bar-count">{{ r.count.toLocaleString() }}</span>
+          <span class="bar-count">{{ formatNumber(r.count) }}</span>
         </div>
       </div>
     </section>

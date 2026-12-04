@@ -37,7 +37,7 @@ impl AuthUser {
 }
 
 fn forbidden() -> AppError {
-    AppError::Forbidden("This action is unauthorized.")
+    AppError::forbidden()
 }
 
 /// Extracts `<token>` from `Authorization: Bearer <token>` (scheme is case-insensitive)

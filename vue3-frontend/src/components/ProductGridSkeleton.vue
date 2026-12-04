@@ -3,7 +3,7 @@ defineProps<{ count?: number }>()
 </script>
 
 <template>
-  <div class="product-grid" aria-busy="true" aria-label="Loading products">
+  <div class="product-grid" aria-busy="true" :aria-label="$t('common.loading')">
     <div v-for="i in count ?? 8" :key="i" class="card sk-card">
       <div class="skeleton sk-media" />
       <div class="sk-body">

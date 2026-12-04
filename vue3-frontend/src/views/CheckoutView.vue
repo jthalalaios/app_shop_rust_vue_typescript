@@ -1,19 +1,29 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { ordersApi } from '@/api'
 import { ApiError } from '@/api/http'
 import EmptyState from '@/components/EmptyState.vue'
 import { useAuthStore } from '@/stores/auth'
+import { t } from '@/i18n'
 import { useCartStore } from '@/stores/cart'
+import { useCurrencyStore } from '@/stores/currency'
 import { useToastStore } from '@/stores/toast'
-import { formatMoney } from '@/utils/format'
 
 const cart = useCartStore()
 const auth = useAuthStore()
 const toast = useToastStore()
+const currency = useCurrencyStore()
 const router = useRouter()
+
+/** The payment currency is the display currency: what the customer sees is what is charged */
+const payIn = computed({
+  get: () => currency.active.code,
+  set: (code: string) => currency.select(code),
+})
+const payable = computed(() => currency.currencies.filter((c) => c.available))
+watch(payIn, () => cart.renewCheckoutKey())
 
 const form = reactive({
   shipping_name: auth.user?.name ?? '',
@@ -49,18 +59,22 @@ async function placeOrder(): Promise<void> {
         shipping_city: form.shipping_city,
         shipping_postal_code: form.shipping_postal_code,
         notes: form.notes.trim() || null,
+        currency: currency.active.code,
       },
       cart.checkoutKey,
     )
     cart.clear()
-    toast.success(`Order #${order.id} placed. Thank you!`)
+    toast.success(t('checkout.placed', { id: order.id }))
     void router.replace({ name: 'order', params: { id: order.id } })
   } catch (err) {
     if (err instanceof ApiError && err.isValidation) {
       errors.value = err.errors
-      toast.push('Please check the highlighted fields.', 'error')
+      // The currency was withdrawn meanwhile (stale rate): show current prices
+      if (err.errors.currency) void currency.refresh()
+      toast.push(err.message || t('errors.check_fields'), 'error', 6000)
     } else {
-      toast.error(err, 'Could not place the order.')
+      // Stock sold meanwhile (409), busy database (503: already retried server side), ...
+      toast.error(err, t('checkout.failed'))
     }
   } finally {
     submitting.value = false
@@ -72,39 +86,39 @@ const first = (field: string) => errors.value[field]?.[0]
 
 <template>
   <div class="container page">
-    <h1>Checkout</h1>
+    <h1>{{ $t('checkout.title') }}</h1>
 
-    <EmptyState v-if="cart.lines.length === 0" title="Nothing to check out" text="Your cart is empty.">
-      <RouterLink to="/products" class="btn btn-primary">Browse products</RouterLink>
+    <EmptyState v-if="cart.lines.length === 0" :title="$t('checkout.nothing_title')" :text="$t('checkout.nothing_text')">
+      <RouterLink to="/products" class="btn btn-primary">{{ $t('checkout.browse') }}</RouterLink>
     </EmptyState>
 
     <form v-else class="checkout" novalidate @submit.prevent="placeOrder">
       <section class="card">
         <div class="card-body">
-          <h2 class="card-title">Shipping address</h2>
+          <h2 class="card-title">{{ $t('checkout.shipping_address') }}</h2>
           <div class="form-grid">
             <div class="field full">
-              <label for="ship-name">Full name</label>
+              <label for="ship-name">{{ $t('checkout.full_name') }}</label>
               <input id="ship-name" v-model="form.shipping_name" class="input" autocomplete="name" required maxlength="100" :aria-invalid="!!first('shipping_name')" />
               <p v-if="first('shipping_name')" class="field-error">{{ first('shipping_name') }}</p>
             </div>
             <div class="field full">
-              <label for="ship-address">Street address</label>
+              <label for="ship-address">{{ $t('checkout.street') }}</label>
               <input id="ship-address" v-model="form.shipping_address" class="input" autocomplete="street-address" required maxlength="255" :aria-invalid="!!first('shipping_address')" />
               <p v-if="first('shipping_address')" class="field-error">{{ first('shipping_address') }}</p>
             </div>
             <div class="field">
-              <label for="ship-city">City</label>
+              <label for="ship-city">{{ $t('checkout.city') }}</label>
               <input id="ship-city" v-model="form.shipping_city" class="input" autocomplete="address-level2" required maxlength="100" :aria-invalid="!!first('shipping_city')" />
               <p v-if="first('shipping_city')" class="field-error">{{ first('shipping_city') }}</p>
             </div>
             <div class="field">
-              <label for="ship-postal">Postal code</label>
+              <label for="ship-postal">{{ $t('checkout.postal_code') }}</label>
               <input id="ship-postal" v-model="form.shipping_postal_code" class="input" autocomplete="postal-code" required maxlength="20" :aria-invalid="!!first('shipping_postal_code')" />
               <p v-if="first('shipping_postal_code')" class="field-error">{{ first('shipping_postal_code') }}</p>
             </div>
             <div class="field full">
-              <label for="ship-notes">Delivery notes (optional)</label>
+              <label for="ship-notes">{{ $t('checkout.notes') }}</label>
               <textarea id="ship-notes" v-model="form.notes" class="textarea" maxlength="500" />
               <p v-if="first('notes')" class="field-error">{{ first('notes') }}</p>
             </div>
@@ -114,25 +128,35 @@ const first = (field: string) => errors.value[field]?.[0]
 
       <aside class="card summary">
         <div class="card-body">
-          <h2 class="card-title">Your order</h2>
+          <h2 class="card-title">{{ $t('checkout.your_order') }}</h2>
           <ul class="items">
             <li v-for="line in cart.lines" :key="line.product_id">
               <div class="row item-row">
                 <span class="item-name">{{ line.quantity }} × {{ line.name }}</span>
-                <span class="price">{{ formatMoney(line.price_cents * line.quantity) }}</span>
+                <span class="price">{{ currency.formatLines([line]) }}</span>
               </div>
               <p v-if="lineErrors[line.product_id]" class="field-error">{{ lineErrors[line.product_id] }}</p>
             </li>
           </ul>
           <div class="summary-row summary-total">
-            <span>Total</span><span class="price">{{ formatMoney(cart.subtotalCents) }}</span>
+            <span>{{ $t('common.total') }}</span><span class="price">{{ currency.formatLines(cart.lines) }}</span>
           </div>
+          <div v-if="payable.length > 1" class="field">
+            <label for="pay-in">{{ $t('checkout.pay_in') }}</label>
+            <select id="pay-in" v-model="payIn" class="select" :disabled="submitting">
+              <option v-for="c in payable" :key="c.code" :value="c.code">{{ c.code }} · {{ c.name }}</option>
+            </select>
+            <p v-if="first('currency')" class="field-error">{{ first('currency') }}</p>
+          </div>
+          <p v-if="currency.isConverted" class="muted small">
+            {{ $t('money.converted_note', { currency: currency.active.code, base: currency.base.code }) }}
+          </p>
           <p v-if="first('items')" class="field-error">{{ first('items') }}</p>
           <button class="btn btn-primary btn-lg btn-block" type="submit" :disabled="submitting">
-            {{ submitting ? 'Placing order…' : 'Place order' }}
+            {{ submitting ? $t('checkout.placing') : $t('checkout.place_order') }}
           </button>
-          <p class="muted small">Payment is collected on delivery. You can cancel while the order is pending.</p>
-          <RouterLink to="/cart" class="small">← Back to cart</RouterLink>
+          <p class="muted small">{{ $t('checkout.payment_note') }}</p>
+          <RouterLink to="/cart" class="small">{{ $t('checkout.back_to_cart') }}</RouterLink>
         </div>
       </aside>
     </form>

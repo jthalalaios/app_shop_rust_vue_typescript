@@ -1,6 +1,10 @@
-// Mirrors the Rust API resources (rust-api/src/http/resources, models). Money is integer cents.
+// Mirrors the Rust API resources (rust-api/src/http/resources, models).
+// Money: integer minor units. Base-currency (EUR) amounts are `*_cents`; amounts in the order's
+// own currency are `*_minor` with `currency_minor_unit` decimals. Exchange rates are exact
+// decimal strings (never floats in transit).
 
 import type { Permission } from '@/auth/permissions'
+import type { Locale } from '@/i18n'
 
 export type Role = 'user' | 'operator' | 'admin'
 export const ROLES: readonly Role[] = ['user', 'operator', 'admin']
@@ -47,9 +51,18 @@ export interface User {
   role: Role
   permissions: Permission[]
   is_active: boolean
+  locale: Locale
+  currency: string
+  avatar_url: string | null
+  /** False for accounts created with Google that never set a password */
+  has_password: boolean
   last_login_at: string | null
   created_at: string
   updated_at: string
+}
+
+export interface Profile extends User {
+  google_linked: boolean
 }
 
 export interface TokenResponse {
@@ -76,6 +89,8 @@ export interface Product {
   stock: number
   image_url: string | null
   is_active: boolean
+  /** Optimistic lock: send it back with an edit; a newer one on the server means 409 */
+  version: number
   category_id: number
   category_name: string
   category_slug: string
@@ -105,6 +120,7 @@ export interface ProductInput {
   stock: number
   image_url: string | null
   is_active: boolean
+  version?: number
 }
 
 export interface OrderItem {
@@ -114,6 +130,8 @@ export interface OrderItem {
   unit_price_cents: number
   quantity: number
   line_total_cents: number
+  currency_unit_price_minor: number
+  currency_line_total_minor: number
 }
 
 export interface Order {
@@ -123,6 +141,11 @@ export interface Order {
   user_email: string
   status: OrderStatus
   total_cents: number
+  /** What the customer was charged in, and the rate locked in at checkout */
+  currency: string
+  exchange_rate: string
+  currency_minor_unit: number
+  currency_total_minor: number
   item_count: number
   shipping_name: string
   shipping_address: string
@@ -141,6 +164,7 @@ export interface CreateOrderInput {
   shipping_city: string
   shipping_postal_code: string
   notes: string | null
+  currency?: string
 }
 
 export interface DashboardStats {
@@ -156,4 +180,110 @@ export interface DashboardStats {
   orders_delivered: number
   orders_cancelled: number
   revenue_cents: number
+}
+
+export interface Meta {
+  app_name: string
+  base_currency: string
+  locales: Locale[]
+  google_login: boolean
+  chat_cooldown_seconds: number
+}
+
+export interface Currency {
+  code: string
+  name: string
+  symbol: string
+  /** ISO 4217 decimals: 2 for EUR, 0 for JPY */
+  minor_unit: number
+  /** Units per 1 base currency, exact decimal string; null until first fetched */
+  rate: string | null
+  is_base: boolean
+  is_active: boolean
+  rate_updated_at: string | null
+  /** Offered right now (active, rate known and fresh) */
+  available: boolean
+}
+
+export interface RefreshReport {
+  applied: number
+  provider_updated_at: string | null
+}
+
+// Global chat
+
+export interface ChatMessage {
+  id: number
+  body: string
+  created_at: string
+  user_id: number
+  user_name: string
+  user_role: Role
+}
+
+export interface ChatStatus {
+  muted: boolean
+  mute_expires_at: string | null
+  mute_reason: string | null
+  cooldown_seconds: number
+  can_moderate: boolean
+}
+
+export interface ChatHistory {
+  data: ChatMessage[]
+  has_more: boolean
+  me: ChatStatus
+}
+
+export interface Mute {
+  user_id: number
+  reason: string | null
+  expires_at: string | null
+  created_at: string
+}
+
+export interface MuteListItem {
+  user_id: number
+  user_name: string
+  user_email: string
+  user_role: Role
+  muted_by: number | null
+  muted_by_name: string | null
+  reason: string | null
+  expires_at: string | null
+  created_at: string
+}
+
+// Support conversations
+
+export type ConversationStatus = 'waiting' | 'active' | 'closed'
+export type SupportScope = 'own' | 'queue' | 'mine' | 'all'
+
+export interface Conversation {
+  id: number
+  order_id: number
+  customer_id: number
+  customer_name: string
+  operator_id: number | null
+  operator_name: string | null
+  status: ConversationStatus
+  subject: string
+  created_at: string
+  accepted_at: string | null
+  closed_at: string | null
+  updated_at: string
+}
+
+export interface SupportMessage {
+  id: number
+  conversation_id: number
+  sender_id: number | null
+  sender_name: string | null
+  sender_role: Role | null
+  body: string
+  created_at: string
+}
+
+export interface ConversationWithMessages extends Conversation {
+  messages: SupportMessage[]
 }

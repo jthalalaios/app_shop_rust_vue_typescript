@@ -11,7 +11,10 @@ use axum::{
 use serde::de::DeserializeOwned;
 use validator::{Validate, ValidationErrors, ValidationErrorsKind};
 
-use super::errors::{AppError, FieldErrors};
+use super::{
+    errors::{AppError, FieldErrors},
+    i18n::Msg,
+};
 
 pub trait FormRequest: DeserializeOwned + Validate {
     /// Normalise input before validation (trim strings, lower-case emails, ...)
@@ -30,12 +33,12 @@ where
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
         let axum::Json(mut value) = axum::Json::<T>::from_request(req, state).await.map_err(|rejection| match rejection {
-            JsonRejection::MissingJsonContentType(_) => {
-                AppError::BadRequest("Expected a JSON body (Content-Type: application/json).".into())
+            JsonRejection::MissingJsonContentType(_) => AppError::BadRequest(Msg::new("validation.json_expected")),
+            // Wrong type / missing / unknown field: serde names the field, never echoes the payload
+            JsonRejection::JsonDataError(e) => {
+                AppError::field("body", Msg::new("validation.body_invalid").arg("detail", e.body_text()))
             }
-            // Wrong type / missing field: say which, without echoing the payload
-            JsonRejection::JsonDataError(e) => AppError::field("body", e.body_text()),
-            _ => AppError::BadRequest("Malformed JSON body.".into()),
+            _ => AppError::BadRequest(Msg::new("validation.json_malformed")),
         })?;
         value.prepare();
         value.validate().map_err(into_app_error)?;
@@ -51,8 +54,9 @@ where
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let Query(mut value) =
-            Query::<T>::from_request_parts(parts, state).await.map_err(|e| AppError::field("query", e.body_text()))?;
+        let Query(mut value) = Query::<T>::from_request_parts(parts, state)
+            .await
+            .map_err(|e| AppError::field("query", Msg::new("validation.query_invalid").arg("detail", e.body_text())))?;
         value.prepare();
         value.validate().map_err(into_app_error)?;
         Ok(Self(value))
@@ -70,8 +74,11 @@ fn flatten(errors: &ValidationErrors, prefix: &str, out: &mut FieldErrors) {
         let path = if prefix.is_empty() { field.to_string() } else { format!("{prefix}.{field}") };
         match kind {
             ValidationErrorsKind::Field(list) => {
-                let messages = list.iter().map(|e| {
-                    e.message.clone().unwrap_or_else(|| Cow::Owned(format!("The {path} field is invalid."))).into_owned()
+                // Rule messages are catalog keys (`message = "validation.…"`); a rule without one
+                // gets the generic "invalid" message naming the field
+                let messages = list.iter().map(|e| match &e.message {
+                    Some(key) => Msg::new(Cow::Owned(key.clone().into_owned())),
+                    None => Msg::new("validation.invalid").arg("field", &path),
                 });
                 out.entry(path.clone()).or_default().extend(messages);
             }
@@ -103,6 +110,33 @@ pub fn trim_opt(value: &mut Option<String>) {
     }
 }
 
+/// User-typed free text (chat, support): drops control and invisible formatting characters
+/// (bidi overrides that can disguise text, zero-width tricks), keeps line breaks and tabs,
+/// collapses more than two consecutive blank lines, and trims. Length rules run afterwards,
+/// so a message of only whitespace becomes empty and is rejected.
+pub fn sanitize_text(value: &mut String) {
+    let mut out = String::with_capacity(value.len());
+    let mut newlines = 0;
+    for ch in value.chars() {
+        // ZWJ / ZWNJ (U+200C/D) stay: emoji sequences and some scripts need them
+        let invisible =
+            matches!(ch, '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
+        if ch == '\r' || invisible || (ch.is_control() && ch != '\n' && ch != '\t') {
+            continue;
+        }
+        if ch == '\n' {
+            newlines += 1;
+            if newlines > 2 {
+                continue;
+            }
+        } else {
+            newlines = 0;
+        }
+        out.push(ch);
+    }
+    *value = out.trim().to_owned();
+}
+
 /// Escapes LIKE / ILIKE wildcards so user input is matched literally
 pub fn escape_like(term: &str) -> String {
     let mut out = String::with_capacity(term.len() + 2);
@@ -118,6 +152,16 @@ pub fn escape_like(term: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn free_text_is_sanitized() {
+        let mut s = "  hi\u{202E}there\u{0007}\r\n\n\n\n\nbye\t!  ".to_owned();
+        sanitize_text(&mut s);
+        assert_eq!(s, "hithere\n\nbye\t!");
+        let mut blank = " \u{200B} \n ".to_owned();
+        sanitize_text(&mut blank);
+        assert!(blank.is_empty());
+    }
 
     #[test]
     fn like_wildcards_are_escaped() {

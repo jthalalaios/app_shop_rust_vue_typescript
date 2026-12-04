@@ -21,6 +21,8 @@ configMapGenerator:
     literals:
       # Not "production": allows the demo seed Job
       - APP_ENV=staging
+      # scripts/kind-up.sh publishes the gateway here
+      - APP_URL=http://localhost:8088
       - SEED_PRODUCTS=2000
       # Small single-node cluster
       - DB_MAX_CONNECTIONS=10

@@ -3,7 +3,7 @@ use sqlx::{FromRow, PgPool, Postgres, QueryBuilder};
 
 use crate::{
     policies::Role,
-    support::{pagination::Page, validation::escape_like},
+    support::{i18n::Locale, pagination::Page, validation::escape_like},
 };
 
 #[derive(Debug, Clone, FromRow)]
@@ -11,15 +11,27 @@ pub struct User {
     pub id: i64,
     pub name: String,
     pub email: String,
-    pub password_hash: String,
+    /// `None` for accounts created through Google that never set a password
+    pub password_hash: Option<String>,
     pub role: String,
     pub is_active: bool,
+    pub locale: String,
+    pub currency: String,
+    pub avatar_url: Option<String>,
     pub last_login_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
-const COLUMNS: &str = "id, name, email, password_hash, role, is_active, last_login_at, created_at, updated_at";
+/// Every column of `User`, in one place (bpchar `currency` is trimmed to text for decoding)
+macro_rules! user_columns {
+    () => {
+        "id, name, email, password_hash, role, is_active, locale, currency::text AS currency, avatar_url,
+    last_login_at, created_at, updated_at"
+    };
+}
+pub(crate) use user_columns;
+pub const COLUMNS: &str = user_columns!();
 
 impl User {
     pub fn role(&self) -> Role {
@@ -28,30 +40,33 @@ impl User {
     }
 
     pub async fn find(db: &PgPool, id: i64) -> sqlx::Result<Option<User>> {
-        sqlx::query_as("SELECT id, name, email, password_hash, role, is_active, last_login_at, created_at, updated_at FROM users WHERE id = $1")
-            .bind(id)
-            .fetch_optional(db)
-            .await
+        sqlx::query_as(concat!("SELECT ", user_columns!(), " FROM users WHERE id = $1")).bind(id).fetch_optional(db).await
     }
 
     pub async fn find_by_email(db: &PgPool, email: &str) -> sqlx::Result<Option<User>> {
-        sqlx::query_as("SELECT id, name, email, password_hash, role, is_active, last_login_at, created_at, updated_at FROM users WHERE email = $1")
-            .bind(email)
-            .fetch_optional(db)
-            .await
+        sqlx::query_as(concat!("SELECT ", user_columns!(), " FROM users WHERE email = $1")).bind(email).fetch_optional(db).await
     }
 
     /// `None` when the email is already taken (unique index; race free)
-    pub async fn create(db: &PgPool, name: &str, email: &str, password_hash: &str, role: Role) -> sqlx::Result<Option<User>> {
-        sqlx::query_as(
-            "INSERT INTO users (name, email, password_hash, role) VALUES ($1, $2, $3, $4)
+    pub async fn create(
+        db: &PgPool,
+        name: &str,
+        email: &str,
+        password_hash: &str,
+        role: Role,
+        locale: Locale,
+    ) -> sqlx::Result<Option<User>> {
+        sqlx::query_as(concat!(
+            "INSERT INTO users (name, email, password_hash, role, locale) VALUES ($1, $2, $3, $4, $5)
              ON CONFLICT (email) DO NOTHING
-             RETURNING id, name, email, password_hash, role, is_active, last_login_at, created_at, updated_at",
-        )
+             RETURNING ",
+            user_columns!()
+        ))
         .bind(name)
         .bind(email)
         .bind(password_hash)
         .bind(role.as_str())
+        .bind(locale.as_str())
         .fetch_optional(db)
         .await
     }
@@ -70,13 +85,35 @@ impl User {
         Ok(())
     }
 
+    /// Partial update of the UI preferences. `Ok(None)`: the user does not exist. The
+    /// currency foreign key rejects unknown codes (mapped to a field error by the caller).
+    pub async fn update_preferences(
+        db: &PgPool,
+        id: i64,
+        locale: Option<Locale>,
+        currency: Option<&str>,
+    ) -> sqlx::Result<Option<User>> {
+        sqlx::query_as(concat!(
+            "UPDATE users SET locale = COALESCE($2, locale), currency = COALESCE($3, currency), updated_at = now()
+             WHERE id = $1
+             RETURNING ",
+            user_columns!()
+        ))
+        .bind(id)
+        .bind(locale.map(Locale::as_str))
+        .bind(currency)
+        .fetch_optional(db)
+        .await
+    }
+
     /// Partial update; `None` fields are left unchanged
     pub async fn update_access(db: &PgPool, id: i64, role: Option<Role>, is_active: Option<bool>) -> sqlx::Result<Option<User>> {
-        sqlx::query_as(
+        sqlx::query_as(concat!(
             "UPDATE users SET role = COALESCE($2, role), is_active = COALESCE($3, is_active), updated_at = now()
              WHERE id = $1
-             RETURNING id, name, email, password_hash, role, is_active, last_login_at, created_at, updated_at",
-        )
+             RETURNING ",
+            user_columns!()
+        ))
         .bind(id)
         .bind(role.map(Role::as_str))
         .bind(is_active)

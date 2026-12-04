@@ -10,10 +10,10 @@ function set(value: number): void {
 </script>
 
 <template>
-  <div class="stepper" role="group" :aria-label="label ?? 'Quantity'">
-    <button type="button" aria-label="Decrease" :disabled="modelValue <= (min ?? 1)" @click="set(modelValue - 1)">−</button>
-    <input :value="modelValue" type="number" inputmode="numeric" :min="min ?? 1" :max="max" aria-label="Quantity" @change="set(Number(($event.target as HTMLInputElement).value))" />
-    <button type="button" aria-label="Increase" :disabled="modelValue >= max" @click="set(modelValue + 1)">+</button>
+  <div class="stepper" role="group" :aria-label="label ?? $t('product.quantity')">
+    <button type="button" :aria-label="$t('product.decrease')" :disabled="modelValue <= (min ?? 1)" @click="set(modelValue - 1)">−</button>
+    <input :value="modelValue" type="number" inputmode="numeric" :min="min ?? 1" :max="max" :aria-label="label ?? $t('product.quantity')" @change="set(Number(($event.target as HTMLInputElement).value))" />
+    <button type="button" :aria-label="$t('product.increase')" :disabled="modelValue >= max" @click="set(modelValue + 1)">+</button>
   </div>
 </template>
 

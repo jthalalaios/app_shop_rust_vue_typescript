@@ -49,7 +49,7 @@ fn idempotency_key(headers: &HeaderMap) -> AppResult<Option<String>> {
     let value = raw.to_str().unwrap_or_default();
     let valid = (8..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
     if !valid {
-        return Err(AppError::BadRequest("Idempotency-Key must be 8-64 characters of [A-Za-z0-9_-].".into()));
+        return Err(AppError::BadRequest("orders.idempotency_key_invalid".into()));
     }
     Ok(Some(value.to_owned()))
 }
@@ -75,7 +75,7 @@ pub async fn store(
                 let existing: Option<String> = redis::cmd("GET").arg(key).query_async(&mut conn).await.unwrap_or(None);
                 return match existing.and_then(|v| v.parse::<i64>().ok()) {
                     Some(order_id) => Ok((StatusCode::OK, Json(load(&state, order_id).await?))),
-                    None => Err(AppError::Conflict("This order is already being processed.".into())),
+                    None => Err(AppError::conflict("orders.in_progress")),
                 };
             }
             // Redis down: checkout still works, just without replay protection
@@ -83,7 +83,7 @@ pub async fn store(
         }
     }
 
-    let lines = req
+    let lines: Vec<Line> = req
         .items
         .iter()
         .enumerate()
@@ -97,7 +97,7 @@ pub async fn store(
         notes: req.notes,
     };
 
-    let placed = orders::place(&state, user.id, lines, shipping).await;
+    let placed = orders::place(&state, user.id, &lines, &shipping, req.currency.as_deref()).await;
     let mut conn = state.cache.conn();
     let (order_id, product_ids) = match placed {
         Ok(v) => v,

@@ -15,7 +15,11 @@ use crate::{
     support::errors::{AppError, AppResult},
 };
 
-use super::{cache, tokens};
+use super::{
+    cache,
+    realtime::events::{Event, Topic},
+    tokens,
+};
 
 const IDENTITY_CACHE_SECS: i64 = 300;
 /// `last_used_at` is written at most once per token per minute (not on every request)
@@ -51,17 +55,18 @@ pub async fn issue_token(
             .bind(user_id)
             .fetch_all(&mut *tx)
             .await?;
-    let over_cap: Vec<Vec<u8>> = sqlx::query_scalar(
+    let over_cap: Vec<(i64, Vec<u8>)> = sqlx::query_as(
         "DELETE FROM personal_access_tokens WHERE id IN (
              SELECT id FROM personal_access_tokens WHERE user_id = $1
              ORDER BY created_at DESC, id DESC OFFSET $2
-         ) RETURNING token_hash",
+         ) RETURNING id, token_hash",
     )
     .bind(user_id)
     .bind((state.config.max_tokens_per_user - 1).max(0))
     .fetch_all(&mut *tx)
     .await?;
-    pruned.extend(over_cap);
+    let evicted: Vec<i64> = over_cap.iter().map(|(id, _)| *id).collect();
+    pruned.extend(over_cap.into_iter().map(|(_, hash)| hash));
     sqlx::query(
         "INSERT INTO personal_access_tokens (user_id, token_hash, name, ip_address, user_agent, expires_at)
          VALUES ($1, $2, $3, $4, $5, $6)",
@@ -77,6 +82,11 @@ pub async fn issue_token(
     tx.commit().await?;
 
     forget_hashes(state, &pruned).await;
+    if !evicted.is_empty() {
+        // The oldest sessions beyond the cap just ended: close their live connections too
+        let event = Event::SessionRevoked { all: false, token_ids: evicted, except: None };
+        state.hub.publish(&Topic::User(user_id), &event).await;
+    }
     Ok(IssuedToken { plain: token.plain, expires_at })
 }
 
@@ -163,13 +173,18 @@ async fn forget_hashes(state: &AppState, hashes: &[Vec<u8>]) {
     state.cache.forget(&keys).await;
 }
 
-/// Revokes one token (logout)
+/// Revokes one token (logout) and closes the WebSockets opened with it
 pub async fn revoke_token(state: &AppState, token_id: i64) -> AppResult<()> {
-    let hashes: Vec<Vec<u8>> = sqlx::query_scalar("DELETE FROM personal_access_tokens WHERE id = $1 RETURNING token_hash")
-        .bind(token_id)
-        .fetch_all(&state.db)
-        .await?;
-    forget_hashes(state, &hashes).await;
+    let revoked: Option<(i64, Vec<u8>)> =
+        sqlx::query_as("DELETE FROM personal_access_tokens WHERE id = $1 RETURNING user_id, token_hash")
+            .bind(token_id)
+            .fetch_optional(&state.db)
+            .await?;
+    if let Some((user_id, hash)) = revoked {
+        forget_hashes(state, &[hash]).await;
+        let event = Event::SessionRevoked { all: false, token_ids: vec![token_id], except: None };
+        state.hub.publish(&Topic::User(user_id), &event).await;
+    }
     Ok(())
 }
 
@@ -183,6 +198,8 @@ pub async fn revoke_user_tokens(state: &AppState, user_id: i64, keep_token_id: O
     .fetch_all(&state.db)
     .await?;
     forget_hashes(state, &hashes).await;
+    let event = Event::SessionRevoked { all: true, token_ids: Vec::new(), except: keep_token_id };
+    state.hub.publish(&Topic::User(user_id), &event).await;
     Ok(())
 }
 
@@ -194,6 +211,8 @@ pub async fn forget_user_identities(state: &AppState, user_id: i64) -> AppResult
         .fetch_all(&state.db)
         .await?;
     forget_hashes(state, &hashes).await;
+    // Live connections reconnect and pick up the new permissions (or are refused)
+    state.hub.publish(&Topic::User(user_id), &Event::SessionChanged {}).await;
     Ok(())
 }
 

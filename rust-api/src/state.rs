@@ -6,7 +6,7 @@ use sqlx::PgPool;
 
 use crate::{
     config::Config,
-    services::{cache::Cache, passwords::Passwords, rate_limiter::RateLimiter},
+    services::{cache::Cache, passwords::Passwords, rate_limiter::RateLimiter, realtime::hub::Hub},
 };
 
 #[derive(Clone)]
@@ -16,4 +16,8 @@ pub struct AppState {
     pub cache: Cache,
     pub limiter: RateLimiter,
     pub passwords: Arc<Passwords>,
+    /// WebSocket connections of this replica and the cross-replica event bus
+    pub hub: Hub,
+    /// Outbound HTTPS (Google, exchange rates): pooled, with timeouts, no redirects
+    pub http: reqwest::Client,
 }

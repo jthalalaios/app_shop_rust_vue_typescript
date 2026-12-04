@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     http::middleware::auth::AuthUser,
-    support::errors::{AppError, AppResult},
+    support::{
+        errors::{AppError, AppResult},
+        i18n::Msg,
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -35,17 +38,33 @@ impl Role {
     pub fn permissions(self) -> &'static [Permission] {
         use Permission::*;
         match self {
-            Role::User => &[OrdersCreate, OrdersViewOwn],
-            Role::Operator => &[OrdersCreate, OrdersViewOwn, CatalogManage, OrdersViewAll, OrdersUpdateStatus, DashboardView],
-            Role::Admin => &[
+            Role::User => &[OrdersCreate, OrdersViewOwn, ChatPost, SupportCreate],
+            Role::Operator => &[
                 OrdersCreate,
                 OrdersViewOwn,
+                ChatPost,
+                SupportCreate,
                 CatalogManage,
                 OrdersViewAll,
                 OrdersUpdateStatus,
                 DashboardView,
+                SupportManage,
+                ChatModerate,
+            ],
+            Role::Admin => &[
+                OrdersCreate,
+                OrdersViewOwn,
+                ChatPost,
+                SupportCreate,
+                CatalogManage,
+                OrdersViewAll,
+                OrdersUpdateStatus,
+                DashboardView,
+                SupportManage,
+                ChatModerate,
                 UsersView,
                 UsersManage,
+                CurrenciesManage,
             ],
         }
     }
@@ -73,6 +92,28 @@ pub enum Permission {
     UsersView,
     #[serde(rename = "users.manage")]
     UsersManage,
+    #[serde(rename = "chat.post")]
+    ChatPost,
+    #[serde(rename = "chat.moderate")]
+    ChatModerate,
+    #[serde(rename = "support.create")]
+    SupportCreate,
+    #[serde(rename = "support.manage")]
+    SupportManage,
+    #[serde(rename = "currencies.manage")]
+    CurrenciesManage,
+}
+
+/// Chat moderation (mute / unmute). Operators moderate customers; administrators moderate
+/// everyone except other administrators. Nobody moderates themselves.
+pub fn can_moderate(actor: &AuthUser, target_id: i64, target_role: Role) -> AppResult<()> {
+    let allowed = actor.id != target_id
+        && match actor.role {
+            Role::Admin => target_role != Role::Admin,
+            Role::Operator => target_role == Role::User,
+            Role::User => false,
+        };
+    if allowed { Ok(()) } else { Err(AppError::Forbidden(Msg::new("chat.cannot_moderate"))) }
 }
 
 /// Order policy (Laravel's OrderPolicy::view): owners see their orders, staff see all
@@ -100,6 +141,33 @@ mod tests {
             assert_eq!(Role::parse(role.as_str()), Some(role));
         }
         assert_eq!(Role::parse("root"), None);
+    }
+
+    fn user(id: i64, role: Role) -> AuthUser {
+        AuthUser { id, name: "x".into(), email: "x@shop.test".into(), role, token_id: 1, expires_at: chrono::Utc::now() }
+    }
+
+    #[test]
+    fn moderation_matrix() {
+        let admin = user(1, Role::Admin);
+        let operator = user(2, Role::Operator);
+        let customer = user(3, Role::User);
+        // operators: customers only
+        assert!(can_moderate(&operator, 3, Role::User).is_ok());
+        assert!(can_moderate(&operator, 4, Role::Operator).is_err());
+        assert!(can_moderate(&operator, 1, Role::Admin).is_err());
+        // admins: everyone except admins
+        assert!(can_moderate(&admin, 3, Role::User).is_ok());
+        assert!(can_moderate(&admin, 2, Role::Operator).is_ok());
+        assert!(can_moderate(&admin, 9, Role::Admin).is_err());
+        // never yourself, never as a customer
+        assert!(can_moderate(&admin, 1, Role::Admin).is_err());
+        assert!(can_moderate(&operator, 2, Role::Operator).is_err());
+        assert!(can_moderate(&customer, 5, Role::User).is_err());
+        // the permission mirrors who can moderate at all
+        assert!(!Role::User.can(Permission::ChatModerate));
+        assert!(Role::Operator.can(Permission::ChatModerate) && Role::Admin.can(Permission::ChatModerate));
+        assert!(Role::Admin.can(Permission::CurrenciesManage) && !Role::Operator.can(Permission::CurrenciesManage));
     }
 
     #[test]

@@ -16,6 +16,8 @@ pub struct Product {
     pub stock: i32,
     pub image_url: Option<String>,
     pub is_active: bool,
+    /// Optimistic-lock version: bumped by every write, including stock changes at checkout
+    pub version: i32,
     pub category_id: i64,
     pub category_name: String,
     pub category_slug: String,
@@ -120,11 +122,19 @@ impl ProductFilter {
 
 /// Listing excerpt: cards do not need 5,000 characters of description
 const LIST_COLUMNS: &str = "p.id, p.name, p.slug, left(p.description, 180) AS description, p.price_cents, p.stock,
-    p.image_url, p.is_active, p.category_id, c.name AS category_name, c.slug AS category_slug, p.created_at, p.updated_at";
+    p.image_url, p.is_active, p.version, p.category_id, c.name AS category_name, c.slug AS category_slug, p.created_at, p.updated_at";
 
 const DETAIL_SQL: &str = "SELECT p.id, p.name, p.slug, p.description, p.price_cents, p.stock, p.image_url, p.is_active,
-        p.category_id, c.name AS category_name, c.slug AS category_slug, p.created_at, p.updated_at
+        p.version, p.category_id, c.name AS category_name, c.slug AS category_slug, p.created_at, p.updated_at
      FROM products p JOIN categories c ON c.id = p.category_id WHERE p.id = $1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateOutcome {
+    Updated,
+    /// The row changed since the client read it (version mismatch)
+    Stale,
+    Missing,
+}
 
 #[derive(Debug, Clone)]
 pub struct ProductInput {
@@ -180,11 +190,18 @@ impl Product {
         .await
     }
 
-    pub async fn update(db: &PgPool, id: i64, input: &ProductInput) -> sqlx::Result<bool> {
+    /// Optimistic update: with `expected_version`, only applies if nobody (another editor, a
+    /// checkout taking stock) wrote the row since the form was loaded.
+    pub async fn update(
+        db: &PgPool,
+        id: i64,
+        input: &ProductInput,
+        expected_version: Option<i32>,
+    ) -> sqlx::Result<UpdateOutcome> {
         let result = sqlx::query(
             "UPDATE products SET category_id = $2, name = $3, slug = $4, description = $5, price_cents = $6,
-                 stock = $7, image_url = $8, is_active = $9, updated_at = now()
-             WHERE id = $1",
+                 stock = $7, image_url = $8, is_active = $9, version = version + 1, updated_at = now()
+             WHERE id = $1 AND ($10::int IS NULL OR version = $10)",
         )
         .bind(id)
         .bind(input.category_id)
@@ -195,9 +212,15 @@ impl Product {
         .bind(input.stock)
         .bind(&input.image_url)
         .bind(input.is_active)
+        .bind(expected_version)
         .execute(db)
         .await?;
-        Ok(result.rows_affected() == 1)
+        if result.rows_affected() == 1 {
+            return Ok(UpdateOutcome::Updated);
+        }
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM products WHERE id = $1)").bind(id).fetch_one(db).await?;
+        Ok(if exists { UpdateOutcome::Stale } else { UpdateOutcome::Missing })
     }
 
     pub async fn delete(db: &PgPool, id: i64) -> sqlx::Result<bool> {
