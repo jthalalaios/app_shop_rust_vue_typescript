@@ -56,6 +56,9 @@ pub enum Event {
     /// Role or status changed: connections re-authenticate to pick up new permissions
     #[serde(rename = "session.changed")]
     SessionChanged {},
+    /// Exchange rates or offered currencies changed: clients reload `/currencies`
+    #[serde(rename = "currencies.updated")]
+    CurrenciesUpdated {},
     /// Events may have been missed (the cross-replica bus reconnected): refetch state
     #[serde(rename = "system.resync")]
     Resync {},

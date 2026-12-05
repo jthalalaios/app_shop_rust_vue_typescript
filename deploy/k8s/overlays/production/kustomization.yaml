@@ -5,8 +5,9 @@
 #   - Envoy Gateway + its GatewayClass "eg" (scripts/kind-up.sh shows the install)
 #   - cert-manager with Gateway API support, and a ClusterIssuer "letsencrypt"
 #   - metrics-server (HPAs)
-#   - Secret "app-secrets" in namespace shop with DB_PASSWORD and REDIS_PASSWORD (optional:
-#     GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET, EXCHANGE_RATE_API_KEY), synced from
+#   - Secret "app-secrets" in namespace shop with DB_PASSWORD, REDIS_PASSWORD and the SMTP
+#     login MAIL_USERNAME + MAIL_PASSWORD (Gmail: an App Password), optional:
+#     GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET, EXCHANGE_RATE_API_KEY, synced from
 #     your secret manager, e.g. an External Secrets Operator ExternalSecret. Never commit it.
 #   - Managed PostgreSQL (pg_trgm allowed: it is a trusted extension) and Redis (TLS, AUTH)
 # First administrator: see "First administrator" in deploy/k8s/README.md
@@ -33,6 +34,8 @@ configMapGenerator:
       - REDIS_HOST=master.shop.xxxx.euc1.cache.amazonaws.com
       - REDIS_SCHEME=rediss
       - APP_URL=https://app.example.com
+      # The Gmail account (or verified alias) the SMTP login sends as
+      - MAIL_FROM_ADDRESS=no-reply@example.com
 
 images:
   - name: shop/api

@@ -30,6 +30,8 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/meta", get(meta::show))
         .route("/auth/register", post(auth::register))
         .route("/auth/login", post(auth::login))
+        .route("/auth/email/verify", post(auth::verify_email))
+        .route("/auth/email/resend", post(auth::resend_verification))
         // Browser navigations of the Google sign-in flow, then the code exchange
         .route("/auth/google/redirect", get(oauth::redirect))
         .route("/auth/google/callback", get(oauth::callback))
@@ -70,6 +72,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         Router::new()
             .route("/admin/currencies", get(currencies::admin_index))
             .route("/admin/currencies/refresh", post(currencies::refresh))
+            .route("/admin/currencies/sync", get(currencies::sync_status))
             .route("/admin/currencies/{code}", patch(currencies::update)),
         Permission::CurrenciesManage,
     );

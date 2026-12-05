@@ -3,6 +3,7 @@
 #   docker compose up -d --build        start everything (first API build takes a few minutes)
 #   docker compose watch                same, and rebuild the API when rust-api/ changes
 #   open http://localhost:8080          SPA + API on one origin (Vite dev server, hot reload)
+#   open http://localhost:8025          Mailpit: every email the app sends (verification links)
 #
 # Production does not use this file: see deploy/ (images + Kubernetes).
 
@@ -38,9 +39,24 @@ x-api-env: &api-env
   GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-}
   EXCHANGE_RATE_API_KEY: ${EXCHANGE_RATE_API_KEY:-}
   EXCHANGE_RATE_API_URL: ${EXCHANGE_RATE_API_URL:-https://v6.exchangerate-api.com/v6}
-  EXCHANGE_RATE_REFRESH_MINUTES: ${EXCHANGE_RATE_REFRESH_MINUTES:-720}
+  EXCHANGE_RATE_REFRESH_MINUTES: ${EXCHANGE_RATE_REFRESH_MINUTES:-60}
   EXCHANGE_RATE_MAX_AGE_HOURS: ${EXCHANGE_RATE_MAX_AGE_HOURS:-48}
   CHAT_COOLDOWN_SECONDS: ${CHAT_COOLDOWN_SECONDS:-10}
+  # Outgoing email. Default: the local Mailpit catcher (nothing leaves this machine).
+  # Gmail: MAIL_HOST=smtp.gmail.com, the account as MAIL_USERNAME and a Google App Password
+  # as MAIL_PASSWORD (port 587 and STARTTLS are the defaults; see .env.example)
+  MAIL_MAILER: ${MAIL_MAILER:-smtp}
+  MAIL_HOST: ${MAIL_HOST:-mailpit}
+  # Empty: plain SMTP on 1025 for mailpit, STARTTLS on 587 for any other host
+  MAIL_PORT: ${MAIL_PORT:-}
+  MAIL_ENCRYPTION: ${MAIL_ENCRYPTION:-}
+  MAIL_USERNAME: ${MAIL_USERNAME:-}
+  MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+  # Empty: the Gmail account itself (MAIL_USERNAME), else no-reply@<APP_URL host>
+  MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:-}
+  MAIL_FROM_NAME: ${MAIL_FROM_NAME:-}
+  MAIL_BRAND_COLOR: ${MAIL_BRAND_COLOR:-#4f46e5}
+  EMAIL_VERIFICATION_TTL_MINUTES: ${EMAIL_VERIFICATION_TTL_MINUTES:-1440}
 
 services:
   api:
@@ -68,6 +84,9 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      # Not required to boot: email waits in the outbox until SMTP answers
+      mailpit:
+        condition: service_started
     healthcheck:
       test: ["CMD", "/app/api", "healthcheck"]
       interval: 10s
@@ -133,6 +152,19 @@ services:
     depends_on:
       api:
         condition: service_healthy
+
+  # Development mail catcher: SMTP on mailpit:1025 for the API, web UI and REST API on
+  # http://localhost:8025 (the end-to-end tests read verification links from it)
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    restart: unless-stopped
+    environment:
+      MP_MAX_MESSAGES: "5000"
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "1"
+    ports:
+      - "127.0.0.1:${MAILPIT_HOST_PORT:-8025}:8025"
+    networks: [shop]
 
   postgres:
     image: postgres:18.6-alpine3.24

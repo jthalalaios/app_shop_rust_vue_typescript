@@ -61,14 +61,14 @@ const debouncedSearch = useDebounced(search, 400)
 function centsToDisplay(cents: number | undefined): string {
   if (cents === undefined) return ''
   const c = currency.active
-  return minorToInput(c.is_base || !c.rate ? cents : convertCents(cents, c.rate, c.minor_unit), c.minor_unit)
+  return minorToInput(c.is_base || !c.rate ? cents : convertCents(cents, c.rate, c.minor_unit, currency.base.minor_unit), c.minor_unit)
 }
 
 function displayToCents(value: string, round: (n: number) => number): number | undefined {
   const c = currency.active
   const minor = toMinor(value, c.minor_unit)
   if (minor === undefined) return undefined
-  const cents = c.is_base || !c.rate ? minor : toBaseCents(minor, c.rate, c.minor_unit, round)
+  const cents = c.is_base || !c.rate ? minor : toBaseCents(minor, c.rate, c.minor_unit, round, currency.base.minor_unit)
   return Number.isFinite(cents) ? cents : undefined
 }
 

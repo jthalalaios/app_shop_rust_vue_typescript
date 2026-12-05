@@ -14,6 +14,7 @@ import type {
   Meta,
   Mute,
   MuteListItem,
+  NoticeResponse,
   Order,
   OrderStatus,
   Paginated,
@@ -22,6 +23,8 @@ import type {
   Profile,
   ProductQuery,
   RefreshReport,
+  SyncStatus,
+  RegisterResponse,
   Role,
   SupportScope,
   TokenResponse,
@@ -37,8 +40,13 @@ export const metaApi = {
 export const authApi = {
   login: (email: string, password: string) =>
     http.post<TokenResponse>('/auth/login', { email, password, device_name: deviceName() }),
-  register: (name: string, email: string, password: string) =>
-    http.post<TokenResponse>('/auth/register', { name, email, password }),
+  /** `currency`: the guest's display currency becomes the account's (the API falls back to the base) */
+  register: (name: string, email: string, password: string, currency?: string) =>
+    http.post<RegisterResponse>('/auth/register', { name, email, password, ...(currency ? { currency } : {}) }),
+  /** Single use; confirms the address but does not sign in */
+  verifyEmail: (token: string) => http.post<NoticeResponse>('/auth/email/verify', { token }),
+  /** Always 202 with the same message, whether or not the address has an account */
+  resendVerification: (email: string) => http.post<NoticeResponse>('/auth/email/resend', { email }),
   me: () => http.get<Me>('/auth/me'),
   profile: () => http.get<Profile>('/auth/profile'),
   logout: () => http.post<void>('/auth/logout'),
@@ -114,6 +122,7 @@ export const adminApi = {
   currencies: () => http.get<Currency[]>('/admin/currencies'),
   setCurrencyActive: (code: string, is_active: boolean) => http.patch<Currency>(`/admin/currencies/${code}`, { is_active }),
   refreshRates: () => http.post<RefreshReport>('/admin/currencies/refresh'),
+  currencySync: () => http.get<SyncStatus>('/admin/currencies/sync'),
 
   users: (query: { page?: number; search?: string; role?: Role; is_active?: boolean }, signal?: AbortSignal) =>
     http.get<Paginated<User>>('/admin/users', query, signal),

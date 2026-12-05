@@ -7,6 +7,7 @@ import type { Product } from '@/api/types'
 import EmptyState from '@/components/EmptyState.vue'
 import ProductImage from '@/components/ProductImage.vue'
 import QuantityStepper from '@/components/QuantityStepper.vue'
+import RateNote from '@/components/RateNote.vue'
 import { t } from '@/i18n'
 import { useCartStore } from '@/stores/cart'
 import { useCurrencyStore } from '@/stores/currency'
@@ -90,9 +91,7 @@ function addToCart(): void {
             <span v-else-if="product.stock <= 10" class="badge badge-warning">{{ $t('product.only_left', { count: product.stock }) }}</span>
             <span v-else class="badge badge-success">{{ $t('product.in_stock') }}</span>
           </div>
-          <p v-if="currency.isConverted" class="muted small">
-            {{ $t('money.converted_note', { currency: currency.active.code, base: currency.base.code }) }}
-          </p>
+          <RateNote />
 
           <p class="description">{{ product.description }}</p>
 

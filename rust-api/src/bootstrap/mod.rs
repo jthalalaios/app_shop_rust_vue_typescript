@@ -32,7 +32,15 @@ use crate::{
         middleware::{client::identify_and_throttle, context::request_context},
     },
     routes,
-    services::{auth, cache::Cache, exchange_rates, passwords::Passwords, rate_limiter::RateLimiter, realtime::hub::Hub},
+    services::{
+        auth,
+        cache::Cache,
+        email_verification, exchange_rates,
+        mail::{self, Mail},
+        passwords::Passwords,
+        rate_limiter::RateLimiter,
+        realtime::hub::Hub,
+    },
     state::AppState,
     support::errors::AppError,
 };
@@ -106,6 +114,7 @@ pub async fn build_state(config: Config) -> Result<AppState> {
     Ok(AppState {
         passwords: Passwords::new(config.hash_concurrency)?,
         http: http_client(&config)?,
+        mail: Mail::new(&config)?,
         config: Arc::new(config),
         db,
         cache: Cache::new(redis.clone()),
@@ -202,8 +211,9 @@ pub fn router(state: AppState) -> Router {
         )
 }
 
-/// One replica per hour deletes expired tokens (a Redis lock elects it)
-fn spawn_token_pruner(state: &AppState) {
+/// One replica per hour does the housekeeping (a Redis lock elects it): expired tokens,
+/// never-verified registrations, delivered emails past retention
+fn spawn_maintenance(state: &AppState) {
     let db = state.db.clone();
     let cache = state.cache.clone();
     tokio::spawn(async move {
@@ -212,7 +222,7 @@ fn spawn_token_pruner(state: &AppState) {
             tick.tick().await;
             let mut conn = cache.conn();
             let elected: redis::RedisResult<Option<String>> =
-                redis::cmd("SET").arg("shop:lock:prune-tokens").arg(1).arg("NX").arg("EX").arg(3300).query_async(&mut conn).await;
+                redis::cmd("SET").arg("shop:lock:maintenance").arg(1).arg("NX").arg("EX").arg(3300).query_async(&mut conn).await;
             if !matches!(elected, Ok(Some(_))) {
                 continue;
             }
@@ -220,6 +230,11 @@ fn spawn_token_pruner(state: &AppState) {
                 Ok(0) => {}
                 Ok(n) => tracing::info!(deleted = n, "pruned expired tokens"),
                 Err(e) => tracing::warn!(error = %e, "token pruning failed"),
+            }
+            match email_verification::prune(&db).await {
+                Ok((0, 0)) => {}
+                Ok((users, emails)) => tracing::info!(users, emails, "pruned unverified registrations and old emails"),
+                Err(e) => tracing::warn!(error = %e, "email housekeeping failed"),
             }
         }
     });
@@ -258,12 +273,13 @@ pub async fn serve(config: Config) -> Result<()> {
         tracing::info!("database schema is up to date");
     }
 
-    spawn_token_pruner(&state);
+    spawn_maintenance(&state);
+    mail::spawn_worker(&state);
     state.hub.spawn_subscriber();
     exchange_rates::spawn_scheduler(&state);
 
     let listener = TcpListener::bind(addr).await.with_context(|| format!("cannot listen on {addr}"))?;
-    tracing::info!(%addr, app = %state.config.app_name, env = ?state.config.app_env, "API listening");
+    tracing::info!(%addr, app = %state.config.app_name, env = ?state.config.app_env, mail = ?state.config.mail, "API listening");
     axum::serve(listener, router(state).into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(shutdown_signal())
         .await

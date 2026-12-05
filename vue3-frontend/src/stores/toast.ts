@@ -4,7 +4,7 @@ import { ref } from 'vue'
 import { ApiError } from '@/api/http'
 import { t } from '@/i18n'
 
-export type ToastKind = 'success' | 'error' | 'info'
+export type ToastKind = 'success' | 'error' | 'info' | 'warning'
 
 export interface ToastAction {
   label: string
@@ -37,6 +37,8 @@ export const useToastStore = defineStore('toast', () => {
   }
 
   const success = (message: string) => push(message, 'success')
+  /** Something the user must act on (e.g. verify their email): stays longer */
+  const warning = (message: string) => push(message, 'warning', 8000)
 
   /**
    * Shows what went wrong: the API's message (translated server side, with a reference for
@@ -47,5 +49,5 @@ export const useToastStore = defineStore('toast', () => {
     push(message, 'error', 6000)
   }
 
-  return { toasts, push, dismiss, success, error }
+  return { toasts, push, dismiss, success, warning, error }
 })

@@ -97,7 +97,8 @@ async fn seed_accounts(db: &PgPool) -> Result<()> {
     ];
     for (name, email, role) in accounts {
         sqlx::query(
-            "INSERT INTO users (name, email, password_hash, role) VALUES ($1, $2, $3, $4) ON CONFLICT (email) DO NOTHING",
+            "INSERT INTO users (name, email, password_hash, role, email_verified_at) VALUES ($1, $2, $3, $4, now())
+             ON CONFLICT (email) DO NOTHING",
         )
         .bind(name)
         .bind(email)
@@ -188,9 +189,9 @@ pub async fn bulk_users(db: &PgPool, count: i64) -> Result<u64> {
     while start <= count {
         let end = (start + batch - 1).min(count);
         inserted += sqlx::query(
-            "INSERT INTO users (name, email, password_hash, role, created_at, updated_at)
+            "INSERT INTO users (name, email, password_hash, role, created_at, updated_at, email_verified_at)
              SELECT 'Member ' || g, 'member' || g || '@shop.test', $3, 'user',
-                    now() - (g % 365) * interval '1 day', now()
+                    now() - (g % 365) * interval '1 day', now(), now()
              FROM generate_series($1::bigint, $2::bigint) AS g
              ON CONFLICT (email) DO NOTHING",
         )
@@ -217,7 +218,8 @@ pub async fn create_admin(db: &PgPool, email: &str, name: &str) -> Result<()> {
     }
     let hash = Passwords::hash_blocking(&password)?;
     let created = sqlx::query(
-        "INSERT INTO users (name, email, password_hash, role) VALUES ($1, $2, $3, 'admin') ON CONFLICT (email) DO NOTHING",
+        "INSERT INTO users (name, email, password_hash, role, email_verified_at) VALUES ($1, $2, $3, 'admin', now())
+         ON CONFLICT (email) DO NOTHING",
     )
     .bind(name.trim())
     .bind(&email)

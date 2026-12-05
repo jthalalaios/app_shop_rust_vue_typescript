@@ -32,6 +32,8 @@ pub struct CheckoutRate {
     pub code: String,
     pub rate: String,
     pub minor_unit: i16,
+    /// Decimals of the base currency, the unit catalog prices are stored in (EUR: 2)
+    pub base_minor_unit: i16,
 }
 
 /// `$1` = maximum rate age in seconds. `trim_scale` drops NUMERIC's trailing zeros.
@@ -58,12 +60,15 @@ fn secs(max_age: Duration) -> f64 {
 impl Currency {
     /// Every currency (back office), base first
     pub async fn all(db: &PgPool, max_age: Duration) -> sqlx::Result<Vec<Currency>> {
-        sqlx::query_as(concat!(currency_select!(), " ORDER BY is_base DESC, code")).bind(secs(max_age)).fetch_all(db).await
+        sqlx::query_as(concat!(currency_select!(), " ORDER BY is_base DESC, sort_order, code"))
+            .bind(secs(max_age))
+            .fetch_all(db)
+            .await
     }
 
     /// Currencies customers may display and pay in, base first
     pub async fn available(db: &PgPool, max_age: Duration) -> sqlx::Result<Vec<Currency>> {
-        sqlx::query_as(concat!(currency_select!(), " WHERE ", currency_available!(), " ORDER BY is_base DESC, code"))
+        sqlx::query_as(concat!(currency_select!(), " WHERE ", currency_available!(), " ORDER BY is_base DESC, sort_order, code"))
             .bind(secs(max_age))
             .fetch_all(db)
             .await
@@ -89,7 +94,9 @@ impl Currency {
         max_age: Duration,
     ) -> sqlx::Result<Option<CheckoutRate>> {
         sqlx::query_as(concat!(
-            "SELECT code::text AS code, trim_scale(rate)::text AS rate, minor_unit FROM currencies
+            "SELECT code::text AS code, trim_scale(rate)::text AS rate, minor_unit,
+                    (SELECT b.minor_unit FROM currencies b WHERE b.is_base) AS base_minor_unit
+               FROM currencies
              WHERE ",
             currency_available!(),
             " AND (code = $2 OR ($2 IS NULL AND is_base))"
@@ -148,15 +155,16 @@ impl Currency {
         Ok(updated.len() as u64)
     }
 
-    /// Age of the oldest non-base rate (`None`: some rate was never fetched)
-    pub async fn oldest_rate_update(db: &PgPool) -> sqlx::Result<Option<DateTime<Utc>>> {
-        // min() over rows where one is NULL ignores it: check "any missing" explicitly
-        let (missing, oldest): (bool, Option<DateTime<Utc>>) = sqlx::query_as(
-            "SELECT bool_or(rate_updated_at IS NULL), min(rate_updated_at) FROM currencies WHERE NOT is_base AND is_active",
+    /// Non-base rates that are still fresh: the baseline of the provider sanity check. A stale
+    /// rate is no baseline (the currency is withdrawn already), so after a real, lasting move
+    /// the next refresh accepts the new level and the currency comes back on its own.
+    pub async fn current_rates(db: &PgPool, max_age: Duration) -> sqlx::Result<Vec<(String, f64)>> {
+        sqlx::query_as(
+            "SELECT code::text, rate::float8 FROM currencies
+              WHERE NOT is_base AND rate IS NOT NULL AND rate_updated_at > now() - make_interval(secs => $1::float8)",
         )
-        .fetch_one(db)
+        .bind(secs(max_age))
+        .fetch_all(db)
         .await
-        .map(|(m, o): (Option<bool>, Option<DateTime<Utc>>)| (m.unwrap_or(false), o))?;
-        Ok(if missing { None } else { oldest.or_else(|| Some(Utc::now())) })
     }
 }

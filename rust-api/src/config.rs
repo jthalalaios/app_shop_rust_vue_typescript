@@ -35,10 +35,60 @@ pub struct GoogleConfig {
 pub struct ExchangeRateConfig {
     pub api_key: Option<String>,
     pub api_url: String,
-    /// How often rates are re-fetched (the free plan updates daily; 1,500 requests a month)
+    /// How often the rate job fetches (default hourly: 720 requests a month, the free plan allows 1,500)
     pub refresh_interval: Duration,
     /// A currency whose rate is older than this is withdrawn from sale until the next refresh
     pub max_age: Duration,
+}
+
+/// How SMTP connections are secured
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MailEncryption {
+    /// Plain connection upgraded with STARTTLS, required (Gmail: port 587)
+    StartTls,
+    /// TLS from the first byte, "SMTPS" (Gmail: port 465)
+    Tls,
+    /// No encryption: local catch-all servers (Mailpit) only, refused in production
+    None,
+}
+
+impl MailEncryption {
+    pub fn default_port(self) -> u16 {
+        match self {
+            MailEncryption::StartTls => 587,
+            MailEncryption::Tls => 465,
+            MailEncryption::None => 1025,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct SmtpConfig {
+    pub host: String,
+    pub port: u16,
+    pub encryption: MailEncryption,
+    /// Both or neither (Gmail: the address and a 16-letter App Password)
+    pub credentials: Option<(String, String)>,
+    pub timeout: Duration,
+}
+
+#[derive(Clone)]
+pub enum MailTransport {
+    Smtp(SmtpConfig),
+    /// Writes emails to the log instead of sending them (development only)
+    Log,
+}
+
+/// Outgoing email (Laravel's `MAIL_*` settings)
+#[derive(Clone)]
+pub struct MailConfig {
+    pub transport: MailTransport,
+    pub from_address: String,
+    pub from_name: String,
+    /// Accent colour of the email theme, `#rrggbb`
+    pub brand_color: String,
+    /// How long an email verification link stays valid
+    pub verification_ttl: Duration,
 }
 
 #[derive(Clone)]
@@ -79,6 +129,7 @@ pub struct Config {
     pub exchange_rates: ExchangeRateConfig,
     /// Minimum seconds between two global chat messages of the same user
     pub chat_cooldown_secs: u64,
+    pub mail: MailConfig,
 }
 
 impl std::fmt::Debug for Config {
@@ -94,7 +145,25 @@ impl std::fmt::Debug for Config {
             .field("app_url", &self.app_url)
             .field("google_login", &self.google.is_some())
             .field("exchange_rates_enabled", &self.exchange_rates.api_key.is_some())
+            .field("mail", &self.mail)
             .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for MailConfig {
+    // Never the SMTP password
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("MailConfig");
+        match &self.transport {
+            MailTransport::Log => d.field("mailer", &"log"),
+            MailTransport::Smtp(smtp) => d
+                .field("mailer", &"smtp")
+                .field("host", &smtp.host)
+                .field("port", &smtp.port)
+                .field("encryption", &smtp.encryption)
+                .field("authenticated", &smtp.credentials.is_some()),
+        };
+        d.field("from", &self.from_address).finish_non_exhaustive()
     }
 }
 
@@ -137,6 +206,98 @@ pub fn percent_encode(raw: &str) -> String {
         }
     }
     out
+}
+
+/// A bare `local@domain` address (no display name, whitespace, brackets or separators)
+fn is_plain_address(raw: &str) -> bool {
+    let Some((local, domain)) = raw.split_once('@') else { return false };
+    raw.len() <= 254
+        && !local.is_empty()
+        && domain.contains('.')
+        && !domain.starts_with(['.', '-'])
+        && !domain.ends_with(['.', '-'])
+        && !raw.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"' | ',' | ';' | '(' | ')'))
+        && !domain.contains('@')
+}
+
+fn mail_config(app_env: AppEnv, app_name: &str, app_url: &str) -> Result<MailConfig> {
+    let mailer = var("MAIL_MAILER").map(|m| m.to_ascii_lowercase());
+    let transport = match mailer.as_deref() {
+        Some("log") if app_env.is_production() => {
+            bail!("MAIL_MAILER=log would drop every email in production: configure SMTP")
+        }
+        Some("log") => MailTransport::Log,
+        // Development without SMTP settings logs emails, like Laravel's default
+        None if var("MAIL_HOST").is_none() && !app_env.is_production() => MailTransport::Log,
+        None | Some("smtp") => {
+            let host = required("MAIL_HOST")?;
+            // Unset encryption: plain SMTP for a local catcher in development, else STARTTLS
+            // (so MAIL_HOST=smtp.gmail.com alone already means port 587 with STARTTLS)
+            let local_catcher = !app_env.is_production()
+                && matches!(host.to_ascii_lowercase().as_str(), "mailpit" | "mailhog" | "localhost" | "127.0.0.1" | "::1");
+            let encryption = match var("MAIL_ENCRYPTION").map(|e| e.to_ascii_lowercase()).as_deref() {
+                None if local_catcher => MailEncryption::None,
+                None | Some("starttls" | "tls-starttls") => MailEncryption::StartTls,
+                Some("tls" | "ssl" | "smtps") => MailEncryption::Tls,
+                Some("none" | "null" | "plain") if app_env.is_production() => {
+                    bail!("MAIL_ENCRYPTION=none is not allowed in production (credentials and links would travel in clear)")
+                }
+                Some("none" | "null" | "plain") => MailEncryption::None,
+                Some(other) => bail!("MAIL_ENCRYPTION={other:?} must be starttls, tls or none"),
+            };
+            let port: u16 = parsed("MAIL_PORT", encryption.default_port())?;
+            let credentials = match (var("MAIL_USERNAME"), env::var("MAIL_PASSWORD").ok().filter(|p| !p.trim().is_empty())) {
+                (Some(user), Some(password)) => {
+                    // Google shows App Passwords in groups of four ("abcd efgh ijkl mnop"); the
+                    // spaces are only formatting
+                    let gmail = host.eq_ignore_ascii_case("smtp.gmail.com") || host.eq_ignore_ascii_case("smtp.googlemail.com");
+                    let password = if gmail { password.split_whitespace().collect() } else { password.trim().to_owned() };
+                    Some((user, password))
+                }
+                (None, None) => None,
+                _ => bail!("set both MAIL_USERNAME and MAIL_PASSWORD, or neither"),
+            };
+            let timeout_secs: u64 = parsed("MAIL_TIMEOUT_SECONDS", 15)?;
+            if !(1..=120).contains(&timeout_secs) {
+                bail!("MAIL_TIMEOUT_SECONDS must be between 1 and 120");
+            }
+            MailTransport::Smtp(SmtpConfig { host, port, encryption, credentials, timeout: Duration::from_secs(timeout_secs) })
+        }
+        Some(other) => bail!("MAIL_MAILER={other:?} must be smtp or log"),
+    };
+
+    let host = app_url.split_once("://").map_or("localhost", |(_, h)| h).split(':').next().unwrap_or("localhost");
+    let from_address = match var("MAIL_FROM_ADDRESS") {
+        Some(address) => address.to_ascii_lowercase(),
+        // Gmail sends as the authenticated account (or one of its verified aliases)
+        None => match &transport {
+            MailTransport::Smtp(SmtpConfig { credentials: Some((user, _)), .. }) if user.contains('@') => {
+                user.to_ascii_lowercase()
+            }
+            // Local catchers accept anything; "localhost" alone is not a valid domain
+            _ if !app_env.is_production() => format!("no-reply@{}", if host.contains('.') { host } else { "shop.test" }),
+            _ => bail!("environment variable MAIL_FROM_ADDRESS is required"),
+        },
+    };
+    if !is_plain_address(&from_address) {
+        bail!("MAIL_FROM_ADDRESS={from_address:?} is not an email address");
+    }
+    let from_name = var("MAIL_FROM_NAME").unwrap_or_else(|| app_name.to_owned());
+    if from_name.chars().count() > 100 || from_name.contains(['\r', '\n']) {
+        bail!("MAIL_FROM_NAME must be one line of at most 100 characters");
+    }
+
+    let brand_color = var("MAIL_BRAND_COLOR").unwrap_or_else(|| "#4f46e5".into()).to_ascii_lowercase();
+    if !(brand_color.len() == 7 && brand_color.starts_with('#') && brand_color[1..].bytes().all(|b| b.is_ascii_hexdigit())) {
+        bail!("MAIL_BRAND_COLOR must be a #rrggbb colour");
+    }
+
+    let ttl_minutes: u64 = parsed("EMAIL_VERIFICATION_TTL_MINUTES", 24 * 60)?;
+    if !(15..=7 * 24 * 60).contains(&ttl_minutes) {
+        bail!("EMAIL_VERIFICATION_TTL_MINUTES must be between 15 and 10080");
+    }
+
+    Ok(MailConfig { transport, from_address, from_name, brand_color, verification_ttl: Duration::from_secs(ttl_minutes * 60) })
 }
 
 impl Config {
@@ -220,13 +381,21 @@ impl Config {
             _ => bail!("set both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET, or neither"),
         };
 
-        let fx_refresh_minutes: u64 = parsed("EXCHANGE_RATE_REFRESH_MINUTES", 720)?;
-        if !(30..=10_080).contains(&fx_refresh_minutes) {
-            bail!("EXCHANGE_RATE_REFRESH_MINUTES must be between 30 and 10080");
+        let fx_refresh_minutes: u64 = parsed("EXCHANGE_RATE_REFRESH_MINUTES", 60)?;
+        if !(15..=10_080).contains(&fx_refresh_minutes) {
+            bail!("EXCHANGE_RATE_REFRESH_MINUTES must be between 15 and 10080");
         }
         let fx_max_age_hours: u64 = parsed("EXCHANGE_RATE_MAX_AGE_HOURS", 48)?;
-        if fx_max_age_hours * 60 <= fx_refresh_minutes {
-            bail!("EXCHANGE_RATE_MAX_AGE_HOURS must be longer than the refresh interval");
+        // While the job walks its retry ladder, customers keep the previous rates: they must
+        // not expire before the last retry (otherwise a provider hiccup withdraws currencies)
+        let ladder_secs: u64 = crate::services::exchange_rates::RETRY_DELAYS_SECS.iter().sum();
+        let needed_secs = fx_refresh_minutes * 60 + ladder_secs;
+        if fx_max_age_hours * 3600 <= needed_secs {
+            bail!(
+                "EXCHANGE_RATE_MAX_AGE_HOURS must be more than {} hours: the refresh interval plus the whole retry \
+                 schedule (1 min, 1 h, 2 h, 1 day), so the previous rates stay in use while fetches are retried",
+                needed_secs.div_ceil(3600)
+            );
         }
         let fx_api_url = var("EXCHANGE_RATE_API_URL").unwrap_or_else(|| "https://v6.exchangerate-api.com/v6".into());
         if !fx_api_url.starts_with("https://") {
@@ -243,6 +412,8 @@ impl Config {
         if !(1..=3600).contains(&chat_cooldown_secs) {
             bail!("CHAT_COOLDOWN_SECONDS must be between 1 and 3600");
         }
+
+        let mail = mail_config(app_env, var("APP_NAME").as_deref().unwrap_or("Shop"), &app_url)?;
 
         let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
 
@@ -278,6 +449,7 @@ impl Config {
             google,
             exchange_rates,
             chat_cooldown_secs,
+            mail,
         })
     }
 

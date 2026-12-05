@@ -9,6 +9,8 @@
 // orders and conversations; safe to run repeatedly (it registers 2 users per run: the API
 // allows 10 registrations per IP and hour). The currency checkout check runs when a
 // non-base currency is available (an EXCHANGE_RATE_API_KEY is configured).
+// Registrations are verified through the emailed link, read from Mailpit (MAILPIT_URL,
+// default http://localhost:8025).
 
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -16,6 +18,7 @@ import { readFileSync } from 'node:fs'
 const BASE = (process.env.BASE_URL ?? 'http://localhost:8080').replace(/\/$/, '')
 const API = `${BASE}/api/v1`
 const WS = `${BASE.replace(/^http/, 'ws')}/api/v1/ws`
+const MAILPIT = (process.env.MAILPIT_URL ?? 'http://localhost:8025').replace(/\/$/, '')
 
 function demoPassword() {
   if (process.env.SEED_DEMO_PASSWORD) return process.env.SEED_DEMO_PASSWORD
@@ -79,15 +82,50 @@ async function login(email) {
   return { token: r.data.token, user: r.data.user }
 }
 
+/** The verification link's token from the newest email to `address` (Mailpit API) */
+async function verificationToken(address, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs
+  const query = encodeURIComponent(`to:"${address}"`)
+  while (Date.now() < deadline) {
+    const found = await (await fetch(`${MAILPIT}/api/v1/search?query=${query}&limit=1`)).json()
+    if (found.messages?.length) {
+      const message = await (await fetch(`${MAILPIT}/api/v1/message/${found.messages[0].ID}`)).json()
+      const match = /\/verify-email\?token=([A-Za-z0-9_-]+)/.exec(message.Text)
+      if (!match) throw new Error(`no verification link in the email to ${address}`)
+      return match[1]
+    }
+    await sleep(500)
+  }
+  throw new Error(`no email to ${address} within ${timeoutMs / 1000}s (is Mailpit at ${MAILPIT}?)`)
+}
+
+/** Registers, follows the emailed verification link, then signs in */
 async function register(prefix) {
   const email = `${prefix}-${randomUUID().slice(0, 8)}@shop.test`
   const r = await call('POST', '/auth/register', { body: { name: `${prefix} tester`, email, password: PASSWORD } })
   if (r.status !== 201) throw new Error(`register: ${r.status} ${JSON.stringify(r.data)}`)
-  return { token: r.data.token, user: r.data.user }
+  const v = await call('POST', '/auth/email/verify', { body: { token: await verificationToken(email) } })
+  if (v.status !== 200) throw new Error(`verify ${email}: ${v.status} ${JSON.stringify(v.data)}`)
+  return login(email)
 }
 
-/** A WebSocket client with a frame inbox, ref-based requests and close tracking */
+/**
+ * A WebSocket client with a frame inbox, ref-based requests and close tracking. A refused
+ * handshake (the gateway's per-IP burst limit right after the parallel checkout tests) is
+ * retried with a fresh ticket, like the SPA's reconnect.
+ */
 async function connect(token, lang = 'en') {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await connectOnce(token, lang)
+    } catch (err) {
+      if (attempt >= 4) throw err
+      await sleep(1000 * attempt)
+    }
+  }
+}
+
+async function connectOnce(token, lang) {
   const t = await call('POST', '/realtime/ticket', { token })
   if (t.status !== 200) throw new Error(`ticket: ${t.status}`)
   const ws = new WebSocket(`${WS}?ticket=${encodeURIComponent(t.data.ticket)}&lang=${lang}`)
@@ -148,7 +186,13 @@ async function connect(token, lang = 'en') {
     },
     close: () => ws.close(1000),
   }
-  client.hello = await waitFor((f) => f.type === 'hello')
+  const hello = waitFor((f) => f.type === 'hello')
+  hello.catch(() => {})
+  const refused = new Promise((_, reject) => {
+    ws.addEventListener('close', (e) => reject(new Error(`closed before hello (${e.code})`)))
+  })
+  refused.catch(() => {})
+  client.hello = await Promise.race([hello, refused])
   return client
 }
 

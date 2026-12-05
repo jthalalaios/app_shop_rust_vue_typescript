@@ -1,4 +1,5 @@
-//! Registration, login (bearer token issuance), logout, password changes and preferences.
+//! Registration with email verification, login (bearer token issuance), logout, password
+//! changes and preferences.
 
 use axum::{
     Extension, Json,
@@ -10,16 +11,25 @@ use sha2::{Digest, Sha256};
 use crate::{
     http::{
         middleware::{auth::AuthUser, client::ClientIp},
-        requests::{ChangePasswordRequest, LoginRequest, RegisterRequest, UpdatePreferencesRequest},
-        resources::{MeResource, ProfileResource, TokenResource, UserResource},
+        requests::{
+            ChangePasswordRequest, LoginRequest, RegisterRequest, ResendVerificationRequest, UpdatePreferencesRequest,
+            VerifyEmailRequest,
+        },
+        resources::{MeResource, NoticeResource, ProfileResource, RegisteredResource, TokenResource, UserResource},
     },
-    models::user::User,
+    models::{currency::Currency, user::User},
     policies::Role,
-    services::{auth, google, rate_limiter::OnError},
+    services::{
+        auth,
+        email_verification::{self, RESEND_COOLDOWN_SECS},
+        google,
+        rate_limiter::OnError,
+    },
     state::AppState,
     support::{
+        db,
         errors::{AppError, AppResult},
-        i18n,
+        i18n::{self, Msg},
         validation::ValidatedJson,
     },
 };
@@ -33,12 +43,13 @@ fn email_key(email: &str) -> String {
     hex::encode(&Sha256::digest(email.as_bytes())[..16])
 }
 
+/// Creates the account and emails a verification link. No session: the user signs in once
+/// the address is confirmed.
 pub async fn register(
     State(state): State<AppState>,
     Extension(ClientIp(ip)): Extension<ClientIp>,
-    headers: HeaderMap,
     ValidatedJson(req): ValidatedJson<RegisterRequest>,
-) -> AppResult<(StatusCode, Json<TokenResource>)> {
+) -> AppResult<(StatusCode, Json<RegisteredResource>)> {
     state.limiter.hit(&format!("register:{ip}"), 10, 3600, OnError::Deny).await?;
 
     if req.password.to_lowercase().contains(&req.email) {
@@ -46,18 +57,89 @@ pub async fn register(
     }
 
     let hash = state.passwords.hash(req.password).await?;
-    // The language the account was created in becomes its preference
-    let user = User::create(&state.db, &req.name, &req.email, &hash, Role::User, i18n::locale())
+    // The language the account was created in becomes its preference (and the email's)
+    let locale = i18n::locale();
+
+    // The currency the visitor was browsing in, if it is offered; else the base currency
+    let max_age = state.config.exchange_rates.max_age;
+    let currency = match req.currency.as_deref() {
+        Some(code) => Currency::find(&state.db, code, max_age).await?.filter(|c| c.available).map(|c| c.code),
+        None => None,
+    };
+    let currency = match currency {
+        Some(code) => code,
+        None => Currency::base_code(&state.db).await?,
+    };
+
+    // Account, verification token and email commit together, or not at all
+    let mut tx = db::begin(&state.db).await?;
+    let user = User::create(&mut *tx, &req.name, &req.email, &hash, Role::User, locale, &currency)
         .await?
         .ok_or_else(|| AppError::field("email", "auth.email_taken"))?;
-
-    let token = auth::issue_token(&state, user.id, "web", &ip.to_string(), user_agent(&headers)).await?;
-    User::record_login(&state.db, user.id).await?;
-    tracing::info!(user_id = user.id, "user registered");
+    email_verification::issue(&mut tx, &state, &user, locale).await?;
+    tx.commit().await?;
+    state.mail.wake();
+    // Starts the resend cooldown: the first email is already on its way
+    let _ =
+        state.limiter.hit(&format!("verify-resend:{}", email_key(&user.email)), 1, RESEND_COOLDOWN_SECS, OnError::Allow).await;
+    tracing::info!(user_id = user.id, "user registered, verification email queued");
 
     Ok((
         StatusCode::CREATED,
-        Json(TokenResource { token: token.plain, token_type: "Bearer", expires_at: token.expires_at, user: user.into() }),
+        Json(RegisteredResource {
+            message: Msg::new("auth.registered").arg("email", &user.email).render(locale),
+            email: user.email,
+            verification_required: true,
+            resend_cooldown: RESEND_COOLDOWN_SECS,
+        }),
+    ))
+}
+
+/// Confirms an address from the emailed link (single use). Does not sign in.
+pub async fn verify_email(
+    State(state): State<AppState>,
+    Extension(ClientIp(ip)): Extension<ClientIp>,
+    ValidatedJson(req): ValidatedJson<VerifyEmailRequest>,
+) -> AppResult<Json<NoticeResource>> {
+    state.limiter.hit(&format!("verify:ip:{ip}"), 30, 600, OnError::Deny).await?;
+    let email = email_verification::verify(&state, &req.token).await?;
+    Ok(Json(NoticeResource {
+        message: Msg::new("auth.verification.verified").render(i18n::locale()),
+        email: Some(email),
+        resend_cooldown: None,
+    }))
+}
+
+/// Sends a fresh verification link. Always 202 with the same message, whether the address
+/// exists, is verified already or not (no account enumeration); the limits apply to every
+/// address alike.
+pub async fn resend_verification(
+    State(state): State<AppState>,
+    Extension(ClientIp(ip)): Extension<ClientIp>,
+    ValidatedJson(req): ValidatedJson<ResendVerificationRequest>,
+) -> AppResult<(StatusCode, Json<NoticeResource>)> {
+    let address = email_key(&req.email);
+    state.limiter.hit(&format!("verify-resend:ip:{ip}"), 10, 3600, OnError::Deny).await?;
+    // The cooldown first, so impatient clicks do not use up the hourly allowance
+    state.limiter.hit(&format!("verify-resend:{address}"), 1, RESEND_COOLDOWN_SECS, OnError::Deny).await.map_err(
+        |e| match e {
+            AppError::TooManyRequests { retry_after, .. } => {
+                AppError::TooManyRequests { retry_after, message: Some(Msg::new("auth.verification.wait")) }
+            }
+            other => other,
+        },
+    )?;
+    state.limiter.hit(&format!("verify-resend:hour:{address}"), 5, 3600, OnError::Deny).await?;
+
+    let locale = i18n::locale();
+    email_verification::resend(&state, &req.email, locale).await?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(NoticeResource {
+            message: Msg::new("auth.verification.sent").render(locale),
+            email: None,
+            resend_cooldown: Some(RESEND_COOLDOWN_SECS),
+        }),
     ))
 }
 
@@ -88,6 +170,10 @@ pub async fn login(
     };
     if !user.is_active {
         return Err(AppError::Forbidden("auth.disabled".into()));
+    }
+    // Only after the password matched: the answer tells nothing to someone who guesses
+    if user.email_verified_at.is_none() {
+        return Err(AppError::Forbidden("auth.email_unverified".into()));
     }
 
     let device = req.device_name.as_deref().unwrap_or("web");

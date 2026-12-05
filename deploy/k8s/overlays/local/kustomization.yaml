@@ -26,6 +26,10 @@ configMapGenerator:
       - SEED_PRODUCTS=2000
       # Small single-node cluster
       - DB_MAX_CONNECTIONS=10
+      # No mail server in the kind cluster: verification emails (with their links) go to
+      # `kubectl -n shop logs deploy/api`. For real delivery, set MAIL_MAILER=smtp and put
+      # MAIL_USERNAME / MAIL_PASSWORD (Gmail App Password) in secrets/app.env.
+      - MAIL_MAILER=log
 
 secretGenerator:
   - name: app-secrets
