@@ -37,10 +37,10 @@ pub async fn update(
 ) -> AppResult<Json<UserResource>> {
     // An admin can never lock themselves out (and there is always at least one admin left)
     if id == actor.id {
-        return Err(AppError::Forbidden("You cannot change your own role or status."));
+        return Err(AppError::Forbidden("users.cannot_change_self".into()));
     }
     if req.role.is_none() && req.is_active.is_none() {
-        return Err(AppError::field("role", "Provide a role or an active status to change."));
+        return Err(AppError::field("role", "users.nothing_to_change"));
     }
 
     let user = User::update_access(&state.db, id, req.role, req.is_active).await?.ok_or(AppError::NotFound)?;

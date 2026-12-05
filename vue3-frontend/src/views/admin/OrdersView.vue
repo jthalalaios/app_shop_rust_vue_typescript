@@ -10,11 +10,15 @@ import StatusBadge from '@/components/StatusBadge.vue'
 import { useDebounced } from '@/composables/useDebounced'
 import { useLatest } from '@/composables/useLatest'
 import { useAuthStore } from '@/stores/auth'
+import { formatNumber, t } from '@/i18n'
+import { orderStatusLabel } from '@/i18n/labels'
+import { useCurrencyStore } from '@/stores/currency'
 import { useToastStore } from '@/stores/toast'
-import { formatDateTime, formatMoney } from '@/utils/format'
+import { formatDateTime, formatOrderAmount } from '@/utils/format'
 
 const auth = useAuthStore()
 const toast = useToastStore()
+const currency = useCurrencyStore()
 const latest = useLatest()
 
 const result = ref<Paginated<Order> | null>(null)
@@ -36,7 +40,7 @@ async function load(): Promise<void> {
     )
     if (page) result.value = page
   } catch (err) {
-    toast.error(err, 'Could not load orders.')
+    toast.error(err, t('admin.orders.load_failed'))
   } finally {
     loading.value = false
   }
@@ -46,12 +50,12 @@ watch(filters, load, { deep: true })
 onMounted(load)
 
 async function setStatus(order: Order, status: OrderStatus): Promise<void> {
-  if (status === 'cancelled' && !window.confirm(`Cancel order #${order.id}? Its items go back in stock.`)) return
+  if (status === 'cancelled' && !window.confirm(t('admin.orders.cancel_confirm', { id: order.id }))) return
   updating.value = order.id
   try {
     const updated = await adminApi.setOrderStatus(order.id, status)
     Object.assign(order, updated)
-    toast.success(`Order #${order.id} is now ${status}.`)
+    toast.success(t('admin.orders.moved', { id: order.id, status: orderStatusLabel(status) }))
   } catch (err) {
     toast.error(err)
     await load()
@@ -65,31 +69,31 @@ async function setStatus(order: Order, status: OrderStatus): Promise<void> {
   <div>
     <div class="page-head">
       <div>
-        <h1>Orders</h1>
-        <p class="muted">{{ result?.meta.total.toLocaleString() ?? '…' }} orders</p>
+        <h1>{{ $t('titles.admin_orders') }}</h1>
+        <p class="muted">{{ result ? $tn('admin.orders.count', result.meta.total) : '…' }}</p>
       </div>
     </div>
 
     <div class="toolbar">
-      <input v-model="email" class="input" type="search" placeholder="Customer email…" aria-label="Search by customer email" maxlength="254" />
-      <select v-model="filters.status" class="select" aria-label="Status" @change="filters.page = 1">
-        <option value="">All statuses</option>
-        <option v-for="s in ORDER_STATUSES" :key="s" :value="s">{{ s }}</option>
+      <input v-model="email" class="input" type="search" :placeholder="$t('admin.orders.email_search')" :aria-label="$t('admin.orders.email_label')" maxlength="254" />
+      <select v-model="filters.status" class="select" :aria-label="$t('common.status')" @change="filters.page = 1">
+        <option value="">{{ $t('orders.all_statuses') }}</option>
+        <option v-for="s in ORDER_STATUSES" :key="s" :value="s">{{ orderStatusLabel(s) }}</option>
       </select>
     </div>
 
-    <EmptyState v-if="result && result.data.length === 0" title="No orders found" />
+    <EmptyState v-if="result && result.data.length === 0" :title="$t('admin.orders.none')" />
     <div v-else class="table-wrap" :class="{ dimmed: loading }">
       <table class="table">
         <thead>
           <tr>
-            <th>Order</th>
-            <th>Customer</th>
-            <th>Placed</th>
-            <th class="num">Items</th>
-            <th class="num">Total</th>
-            <th>Status</th>
-            <th v-if="auth.can(Permission.OrdersUpdateStatus)">Move to</th>
+            <th>{{ $t('admin.orders.order') }}</th>
+            <th>{{ $t('admin.orders.customer') }}</th>
+            <th>{{ $t('admin.orders.placed') }}</th>
+            <th class="num">{{ $t('admin.orders.items') }}</th>
+            <th class="num">{{ $t('common.total') }}</th>
+            <th>{{ $t('common.status') }}</th>
+            <th v-if="auth.can(Permission.OrdersUpdateStatus)">{{ $t('admin.orders.move_to') }}</th>
           </tr>
         </thead>
         <tbody>
@@ -101,8 +105,11 @@ async function setStatus(order: Order, status: OrderStatus): Promise<void> {
               <div class="muted small">{{ o.user_email }}</div>
             </td>
             <td class="small">{{ formatDateTime(o.created_at) }}</td>
-            <td class="num">{{ o.item_count }}</td>
-            <td class="num">{{ formatMoney(o.total_cents) }}</td>
+            <td class="num">{{ formatNumber(o.item_count) }}</td>
+            <td class="num">
+              {{ formatOrderAmount(o.currency_total_minor, o) }}
+              <div v-if="o.currency !== currency.baseCode" class="muted small">{{ currency.formatBase(o.total_cents) }}</div>
+            </td>
             <td><StatusBadge :status="o.status" /></td>
             <td v-if="auth.can(Permission.OrdersUpdateStatus)" class="actions">
               <button
@@ -114,7 +121,7 @@ async function setStatus(order: Order, status: OrderStatus): Promise<void> {
                 :disabled="updating === o.id"
                 @click="setStatus(o, next)"
               >
-                {{ next }}
+                {{ orderStatusLabel(next) }}
               </button>
               <span v-if="NEXT_STATUSES[o.status].length === 0" class="muted small">—</span>
             </td>

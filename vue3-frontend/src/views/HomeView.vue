@@ -5,6 +5,7 @@ import { catalogApi } from '@/api'
 import type { Category, Product } from '@/api/types'
 import ProductCard from '@/components/ProductCard.vue'
 import ProductGridSkeleton from '@/components/ProductGridSkeleton.vue'
+import { t } from '@/i18n'
 import { useToastStore } from '@/stores/toast'
 
 const toast = useToastStore()
@@ -24,7 +25,7 @@ onMounted(async () => {
     newest.value = latest.data
     deals.value = cheap.data
   } catch (err) {
-    toast.error(err, 'Could not load the store.')
+    toast.error(err, t('home.load_failed'))
   } finally {
     loading.value = false
   }
@@ -36,12 +37,12 @@ onMounted(async () => {
     <section class="hero">
       <div class="container hero-inner">
         <div class="hero-copy">
-          <span class="badge badge-primary">New season · Free shipping on every order</span>
-          <h1>Everything you love,<br />delivered fast.</h1>
-          <p>Thousands of hand-picked products across every category. Secure checkout, easy returns.</p>
+          <span class="badge badge-primary">{{ $t('home.badge') }}</span>
+          <h1>{{ $t('home.title_1') }}<br />{{ $t('home.title_2') }}</h1>
+          <p>{{ $t('home.lead') }}</p>
           <div class="row">
-            <RouterLink to="/products" class="btn btn-primary btn-lg">Shop all products</RouterLink>
-            <RouterLink to="/products?sort=price_asc" class="btn btn-lg">Best prices</RouterLink>
+            <RouterLink to="/products" class="btn btn-primary btn-lg">{{ $t('home.shop_all') }}</RouterLink>
+            <RouterLink to="/products?sort=price_asc" class="btn btn-lg">{{ $t('home.best_prices') }}</RouterLink>
           </div>
         </div>
         <div class="hero-art" aria-hidden="true">
@@ -55,8 +56,8 @@ onMounted(async () => {
     <div class="container page">
       <section class="section">
         <div class="page-head">
-          <h2>Shop by category</h2>
-          <RouterLink to="/products">View all →</RouterLink>
+          <h2>{{ $t('home.by_category') }}</h2>
+          <RouterLink to="/products">{{ $t('home.view_all') }}</RouterLink>
         </div>
         <div class="categories">
           <template v-if="loading">
@@ -70,15 +71,15 @@ onMounted(async () => {
             :to="{ name: 'catalog', query: { category: c.id } }"
           >
             <strong>{{ c.name }}</strong>
-            <span class="muted">{{ c.product_count.toLocaleString() }} products</span>
+            <span class="muted">{{ $tn('home.products_count', c.product_count) }}</span>
           </RouterLink>
         </div>
       </section>
 
       <section class="section">
         <div class="page-head">
-          <h2>New arrivals</h2>
-          <RouterLink to="/products?sort=newest">See more →</RouterLink>
+          <h2>{{ $t('home.new_arrivals') }}</h2>
+          <RouterLink to="/products?sort=newest">{{ $t('home.see_more') }}</RouterLink>
         </div>
         <ProductGridSkeleton v-if="loading" :count="8" />
         <div v-else class="product-grid">
@@ -88,8 +89,8 @@ onMounted(async () => {
 
       <section class="section">
         <div class="page-head">
-          <h2>Best deals</h2>
-          <RouterLink to="/products?sort=price_asc">See more →</RouterLink>
+          <h2>{{ $t('home.best_deals') }}</h2>
+          <RouterLink to="/products?sort=price_asc">{{ $t('home.see_more') }}</RouterLink>
         </div>
         <ProductGridSkeleton v-if="loading" :count="4" />
         <div v-else class="product-grid">

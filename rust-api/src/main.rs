@@ -51,11 +51,22 @@ fn healthcheck() -> Result<()> {
     if response.starts_with("HTTP/1.1 200") { Ok(()) } else { bail!("unhealthy: {}", response.lines().next().unwrap_or("")) }
 }
 
+/// One process-wide TLS crypto provider for the outbound HTTP client: ring, the provider sqlx
+/// already uses, so the binary carries a single TLS stack and builds without a C toolchain.
+/// rustls 0.23.48 deprecates ring's constructor only to steer towards post-quantum key exchange
+/// (aws-lc-rs); the outbound calls here (Google, exchange rates) are fine with classical ECDHE.
+#[allow(deprecated)]
+fn install_tls_provider() {
+    // Err only means a provider is installed already, which is fine
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 async fn run(args: Vec<String>) -> Result<()> {
     let command = args.first().map(String::as_str).unwrap_or("serve");
     if command == "healthcheck" {
         return healthcheck();
     }
+    install_tls_provider();
 
     let config = Config::from_env()?;
     init_logging(config.log_json);

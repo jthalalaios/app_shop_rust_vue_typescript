@@ -9,7 +9,7 @@ import { computed, ref } from 'vue'
 
 import { authApi } from '@/api'
 import { ApiError, configureHttp } from '@/api/http'
-import type { Me, TokenResponse } from '@/api/types'
+import type { Me, TokenResponse, User } from '@/api/types'
 import type { Permission } from '@/auth/permissions'
 
 const STORAGE_KEY = 'shop.auth.token'
@@ -39,6 +39,7 @@ export const useAuthStore = defineStore('auth', () => {
   let initPromise: Promise<void> | null = null
   let expiryTimer: ReturnType<typeof setTimeout> | undefined
   let sessionEndedHandler: (reason: 'expired' | 'revoked') => void = () => {}
+  let signedInHandler: (user: User) => void = () => {}
 
   const isAuthenticated = computed(() => token.value !== null && user.value !== null)
   const permissions = computed(() => new Set<Permission>(user.value?.permissions ?? []))
@@ -78,12 +79,18 @@ export const useAuthStore = defineStore('auth', () => {
     sessionEndedHandler = handler
   }
 
+  /** Called with the full account after every sign-in (applies its language and currency) */
+  function onSignedIn(handler: (user: User) => void): void {
+    signedInHandler = handler
+  }
+
   function startSession(response: TokenResponse, remember: boolean): void {
     token.value = response.token
     writeStoredToken(response.token, remember)
     const { id, name, email, role, permissions } = response.user
     user.value = { id, name, email, role, permissions, token_expires_at: response.expires_at }
     scheduleExpiry(response.expires_at)
+    signedInHandler(response.user)
   }
 
   async function refreshUser(): Promise<void> {
@@ -114,6 +121,11 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function register(name: string, email: string, password: string): Promise<void> {
     startSession(await authApi.register(name, email, password), false)
+  }
+
+  /** Completes a Google sign-in: the one-time code from the callback becomes a session */
+  async function loginWithGoogle(code: string): Promise<void> {
+    startSession(await authApi.googleExchange(code), false)
   }
 
   async function logout(): Promise<void> {
@@ -162,9 +174,11 @@ export const useAuthStore = defineStore('auth', () => {
     init,
     login,
     register,
+    loginWithGoogle,
     logout,
     logoutEverywhere,
     refreshUser,
     onSessionEnded,
+    onSignedIn,
   }
 })

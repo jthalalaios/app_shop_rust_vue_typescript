@@ -4,8 +4,8 @@ import EmptyState from '@/components/EmptyState.vue'
 
 <template>
   <div class="container page">
-    <EmptyState title="Page not found" text="The page you are looking for does not exist.">
-      <RouterLink to="/" class="btn btn-primary">Back to the store</RouterLink>
+    <EmptyState :title="$t('empty.not_found_title')" :text="$t('empty.not_found_text')">
+      <RouterLink to="/" class="btn btn-primary">{{ $t('common.back_to_store') }}</RouterLink>
     </EmptyState>
   </div>
 </template>

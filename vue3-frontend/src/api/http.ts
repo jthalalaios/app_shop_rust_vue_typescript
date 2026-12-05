@@ -1,7 +1,11 @@
-// The single HTTP client: bearer token, JSON, timeouts, cancellation and the API's error shape
-// ({ message, errors: { field: [..] } }) turned into a typed ApiError.
+// The single HTTP client: bearer token, JSON, timeouts, cancellation, the selected language
+// (Accept-Language: the API answers in it, errors included) and the API's error shape
+// ({ message, code, errors?: { field: [..] }, retry_after?, request_id? }) as a typed ApiError.
 
-const BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '/api/v1').replace(/\/$/, '')
+import { locale, t } from '@/i18n'
+
+export const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '/api/v1').replace(/\/$/, '')
+const BASE_URL = API_BASE
 const TIMEOUT_MS = 15_000
 
 export class ApiError extends Error {
@@ -10,6 +14,10 @@ export class ApiError extends Error {
     message: string,
     readonly errors: Record<string, string[]> = {},
     readonly retryAfter: number | null = null,
+    /** Stable machine-readable reason ('validation_failed', 'conflict', 'busy', ...) */
+    readonly code: string | null = null,
+    /** Correlates a 5xx with the server logs; shown to the user so support can find it */
+    readonly requestId: string | null = null,
   ) {
     super(message)
     this.name = 'ApiError'
@@ -22,6 +30,11 @@ export class ApiError extends Error {
 
   get isValidation(): boolean {
     return this.status === 422
+  }
+
+  /** The message to show a person: the API's (already translated), plus the reference of a 5xx */
+  get display(): string {
+    return this.requestId ? `${this.message} ${t('errors.reference', { id: this.requestId })}` : this.message
   }
 }
 
@@ -58,7 +71,7 @@ interface RequestOptions {
 }
 
 async function request<T>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
-  const headers: Record<string, string> = { Accept: 'application/json', ...options.headers }
+  const headers: Record<string, string> = { Accept: 'application/json', 'Accept-Language': locale.value, ...options.headers }
   const token = tokenProvider()
   if (token) headers.Authorization = `Bearer ${token}`
   if (options.body !== undefined) headers['Content-Type'] = 'application/json'
@@ -83,7 +96,7 @@ async function request<T>(method: string, path: string, options: RequestOptions 
   } catch (err) {
     if (options.signal?.aborted) throw err // caller cancelled: let them ignore it
     const timedOut = err instanceof DOMException && err.name === 'TimeoutError'
-    throw new ApiError(0, timedOut ? 'The server took too long to respond.' : 'Network error. Check your connection.')
+    throw new ApiError(0, t(timedOut ? 'errors.timeout' : 'errors.network'), {}, null, timedOut ? 'timeout' : 'network')
   } finally {
     clearTimeout(timer)
     options.signal?.removeEventListener('abort', forwardAbort)
@@ -102,18 +115,34 @@ async function request<T>(method: string, path: string, options: RequestOptions 
   }
 
   if (!response.ok) {
-    const body = (payload ?? {}) as { message?: string; errors?: Record<string, string[]> }
-    const retryAfter = Number(response.headers.get('Retry-After')) || null
+    const body = (payload ?? {}) as ErrorBody
+    const retryAfter = Number(response.headers.get('Retry-After')) || body.retry_after || null
     if (response.status === 401 && token) onUnauthorized()
-    throw new ApiError(response.status, body.message ?? defaultMessage(response.status), body.errors ?? {}, retryAfter)
+    throw new ApiError(
+      response.status,
+      typeof body.message === 'string' && body.message ? body.message : defaultMessage(response.status),
+      body.errors ?? {},
+      retryAfter,
+      body.code ?? null,
+      body.request_id ?? (response.status >= 500 ? response.headers.get('X-Request-Id') : null),
+    )
   }
   return payload as T
 }
 
+interface ErrorBody {
+  message?: string
+  code?: string
+  errors?: Record<string, string[]>
+  retry_after?: number
+  request_id?: string
+}
+
+/** When the body is not the API's (a gateway error page, an empty 502) */
 function defaultMessage(status: number): string {
-  if (status === 429) return 'Too many requests. Please slow down.'
-  if (status >= 500) return 'Something went wrong on our side. Please retry.'
-  return 'Request failed.'
+  if (status === 429) return t('errors.too_many')
+  if (status >= 500) return t('errors.server')
+  return t('errors.request_failed')
 }
 
 export const http = {

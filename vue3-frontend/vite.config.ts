@@ -14,7 +14,8 @@ export default defineConfig(({ mode }) => {
     server: {
       // Same-origin in development too: /api goes to the gateway (nginx in docker compose)
       proxy: {
-        '/api': { target: env.API_PROXY_TARGET || 'http://localhost:8080', changeOrigin: false },
+        // ws: the live chat / support WebSocket (/api/v1/ws) goes through the same proxy
+        '/api': { target: env.API_PROXY_TARGET || 'http://localhost:8080', changeOrigin: false, ws: true },
       },
       hmr: hmrPort ? { clientPort: hmrPort } : undefined,
     },

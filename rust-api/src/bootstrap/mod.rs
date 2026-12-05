@@ -7,6 +7,7 @@ use axum::{
     Router,
     extract::DefaultBodyLimit,
     http::{HeaderName, HeaderValue, Method, Request, StatusCode, header},
+    middleware::from_fn,
     middleware::from_fn_with_state,
     response::{IntoResponse, Response},
     routing::get,
@@ -26,9 +27,12 @@ use tower_http::{
 
 use crate::{
     config::Config,
-    http::{controllers::health, middleware::client::identify_and_throttle},
+    http::{
+        controllers::health,
+        middleware::{client::identify_and_throttle, context::request_context},
+    },
     routes,
-    services::{auth, cache::Cache, passwords::Passwords, rate_limiter::RateLimiter},
+    services::{auth, cache::Cache, exchange_rates, passwords::Passwords, rate_limiter::RateLimiter, realtime::hub::Hub},
     state::AppState,
     support::errors::AppError,
 };
@@ -80,15 +84,33 @@ pub async fn connect_redis(config: &Config) -> Result<ConnectionManager> {
     }
 }
 
+/// Outbound HTTPS client (Google, exchange rates). Tight timeouts: a slow third party must
+/// never hold a request (or the refresh job) for long. No redirects: none of the endpoints
+/// redirects, and following one could carry credentials somewhere unexpected.
+fn http_client(config: &Config) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent(format!("{}/{} (+{})", config.app_name, env!("CARGO_PKG_VERSION"), config.app_url))
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .https_only(true)
+        .build()
+        .context("cannot build the HTTP client")
+}
+
 pub async fn build_state(config: Config) -> Result<AppState> {
     let db = connect_db(&config).await?;
     let redis = connect_redis(&config).await?;
+    // Pub/sub needs its own dedicated connection (the multiplexed manager cannot subscribe)
+    let pubsub_client = redis::Client::open(config.redis_url.as_str()).context("invalid Redis settings")?;
     Ok(AppState {
         passwords: Passwords::new(config.hash_concurrency)?,
+        http: http_client(&config)?,
         config: Arc::new(config),
         db,
         cache: Cache::new(redis.clone()),
-        limiter: RateLimiter::new(redis),
+        limiter: RateLimiter::new(redis.clone()),
+        hub: Hub::new(pubsub_client, redis),
     })
 }
 
@@ -122,6 +144,7 @@ fn cors(config: &Config) -> Option<CorsLayer> {
                 header::AUTHORIZATION,
                 header::CONTENT_TYPE,
                 header::ACCEPT,
+                header::ACCEPT_LANGUAGE,
                 HeaderName::from_static("idempotency-key"),
             ])
             .expose_headers([
@@ -129,6 +152,7 @@ fn cors(config: &Config) -> Option<CorsLayer> {
                 HeaderName::from_static("x-request-id"),
                 HeaderName::from_static("x-ratelimit-limit"),
                 HeaderName::from_static("x-ratelimit-remaining"),
+                header::CONTENT_LANGUAGE,
             ])
             // Bearer tokens, not cookies: credentials mode is never needed
             .allow_credentials(false)
@@ -162,6 +186,8 @@ pub fn router(state: AppState) -> Router {
                     tracing::info_span!("http", method = %req.method(), path = %req.uri().path(), request_id = %id)
                 }))
                 .layer(PropagateRequestIdLayer::x_request_id())
+                // Language + request id for everything below (errors are rendered localised)
+                .layer(from_fn(request_context))
                 .layer(CatchPanicLayer::custom(panic_response))
                 .layer(TimeoutLayer::with_status_code(StatusCode::SERVICE_UNAVAILABLE, config.request_timeout))
                 .option_layer(cors(&config))
@@ -218,7 +244,7 @@ async fn shutdown_signal() {
         _ = ctrl_c => {},
         _ = terminate => {},
     }
-    tracing::info!("shutdown signal received, draining in-flight requests");
+    tracing::info!("shutdown signal received, draining in-flight requests and closing websockets");
 }
 
 pub async fn serve(config: Config) -> Result<()> {
@@ -233,6 +259,8 @@ pub async fn serve(config: Config) -> Result<()> {
     }
 
     spawn_token_pruner(&state);
+    state.hub.spawn_subscriber();
+    exchange_rates::spawn_scheduler(&state);
 
     let listener = TcpListener::bind(addr).await.with_context(|| format!("cannot listen on {addr}"))?;
     tracing::info!(%addr, app = %state.config.app_name, env = ?state.config.app_env, "API listening");

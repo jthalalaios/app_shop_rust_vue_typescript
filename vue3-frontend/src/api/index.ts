@@ -1,21 +1,38 @@
 // Every API endpoint the SPA calls, typed. One place to look when the API changes.
 
-import { http, type Query } from './http'
+import { API_BASE, http, type Query } from './http'
 import type {
   Category,
+  ChatHistory,
+  Conversation,
+  ConversationStatus,
+  ConversationWithMessages,
   CreateOrderInput,
+  Currency,
   DashboardStats,
   Me,
+  Meta,
+  Mute,
+  MuteListItem,
   Order,
   OrderStatus,
   Paginated,
   Product,
   ProductInput,
+  Profile,
   ProductQuery,
+  RefreshReport,
   Role,
+  SupportScope,
   TokenResponse,
   User,
 } from './types'
+import type { Locale } from '@/i18n'
+
+export const metaApi = {
+  get: () => http.get<Meta>('/meta'),
+  currencies: () => http.get<Currency[]>('/currencies'),
+}
 
 export const authApi = {
   login: (email: string, password: string) =>
@@ -23,10 +40,42 @@ export const authApi = {
   register: (name: string, email: string, password: string) =>
     http.post<TokenResponse>('/auth/register', { name, email, password }),
   me: () => http.get<Me>('/auth/me'),
-  profile: () => http.get<User>('/auth/profile'),
+  profile: () => http.get<Profile>('/auth/profile'),
   logout: () => http.post<void>('/auth/logout'),
   logoutAll: () => http.post<void>('/auth/logout-all'),
-  changePassword: (current_password: string, password: string) => http.put<void>('/auth/password', { current_password, password }),
+  /** `current_password` is null only for Google accounts setting their first password */
+  changePassword: (current_password: string | null, password: string) =>
+    http.put<void>('/auth/password', current_password === null ? { password } : { current_password, password }),
+  updatePreferences: (changes: { locale?: Locale; currency?: string }) => http.patch<User>('/auth/preferences', changes),
+
+  /** Google sign-in starts with a full-page navigation (cookies + redirects), not fetch */
+  googleRedirectUrl: (redirect: string, lang: Locale) =>
+    `${API_BASE}/auth/google/redirect?${new URLSearchParams({ redirect, lang }).toString()}`,
+  googleExchange: (code: string) =>
+    http.post<TokenResponse>('/auth/google/exchange', { code, device_name: `${deviceName()} (Google)` }),
+  googleLink: () => http.post<{ url: string }>('/auth/google/link'),
+  googleUnlink: () => http.delete<void>('/auth/google'),
+}
+
+export const realtimeApi = {
+  ticket: () => http.post<{ ticket: string; expires_in: number }>('/realtime/ticket'),
+}
+
+export const chatApi = {
+  history: (before?: number, limit = 50) => http.get<ChatHistory>('/chat/messages', { before, limit }),
+  mutes: () => http.get<MuteListItem[]>('/chat/mutes'),
+  mute: (user_id: number, minutes: number | null, reason: string | null) =>
+    http.post<Mute>('/chat/mutes', { user_id, minutes, reason }),
+  unmute: (userId: number) => http.delete<void>(`/chat/mutes/${userId}`),
+}
+
+export const supportApi = {
+  list: (query: { page?: number; per_page?: number; scope?: SupportScope; status?: ConversationStatus }) =>
+    http.get<Paginated<Conversation>>('/support/conversations', query),
+  open: (order_id: number, message: string) => http.post<ConversationWithMessages>('/support/conversations', { order_id, message }),
+  get: (id: number) => http.get<ConversationWithMessages>(`/support/conversations/${id}`),
+  accept: (id: number) => http.post<ConversationWithMessages>(`/support/conversations/${id}/accept`),
+  close: (id: number) => http.post<Conversation>(`/support/conversations/${id}/close`),
 }
 
 export const catalogApi = {
@@ -47,6 +96,7 @@ export const adminApi = {
   dashboard: () => http.get<DashboardStats>('/admin/dashboard'),
 
   products: (query: ProductQuery, signal?: AbortSignal) => http.get<Paginated<Product>>('/admin/products', query as Query, signal),
+  product: (id: number) => http.get<Product>(`/admin/products/${id}`),
   createProduct: (input: ProductInput) => http.post<Product>('/admin/products', input),
   updateProduct: (id: number, input: ProductInput) => http.put<Product>(`/admin/products/${id}`, input),
   deleteProduct: (id: number) => http.delete<void>(`/admin/products/${id}`),
@@ -60,6 +110,10 @@ export const adminApi = {
     http.get<Paginated<Order>>('/admin/orders', query, signal),
   order: (id: number) => http.get<Order>(`/admin/orders/${id}`),
   setOrderStatus: (id: number, status: OrderStatus) => http.patch<Order>(`/admin/orders/${id}/status`, { status }),
+
+  currencies: () => http.get<Currency[]>('/admin/currencies'),
+  setCurrencyActive: (code: string, is_active: boolean) => http.patch<Currency>(`/admin/currencies/${code}`, { is_active }),
+  refreshRates: () => http.post<RefreshReport>('/admin/currencies/refresh'),
 
   users: (query: { page?: number; search?: string; role?: Role; is_active?: boolean }, signal?: AbortSignal) =>
     http.get<Paginated<User>>('/admin/users', query, signal),

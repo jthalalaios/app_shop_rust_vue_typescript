@@ -7,8 +7,10 @@ import { ORDER_STATUSES, type Order, type OrderStatus, type Paginated } from '@/
 import EmptyState from '@/components/EmptyState.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import { t } from '@/i18n'
+import { orderStatusLabel } from '@/i18n/labels'
 import { useToastStore } from '@/stores/toast'
-import { formatDateTime, formatMoney, queryInt, queryString } from '@/utils/format'
+import { formatDateTime, formatOrderAmount, queryInt, queryString } from '@/utils/format'
 
 const route = useRoute()
 const router = useRouter()
@@ -28,7 +30,7 @@ async function load(): Promise<void> {
   try {
     result.value = await ordersApi.list({ page: page.value, status: status.value })
   } catch (err) {
-    toast.error(err, 'Could not load your orders.')
+    toast.error(err, t('orders.load_failed'))
   } finally {
     loading.value = false
   }
@@ -46,10 +48,10 @@ function setStatus(value: string): void {
 <template>
   <div class="container page">
     <div class="page-head">
-      <h1>My orders</h1>
-      <select class="select filter" :value="status ?? ''" aria-label="Filter by status" @change="setStatus(($event.target as HTMLSelectElement).value)">
-        <option value="">All statuses</option>
-        <option v-for="s in ORDER_STATUSES" :key="s" :value="s">{{ s }}</option>
+      <h1>{{ $t('orders.title') }}</h1>
+      <select class="select filter" :value="status ?? ''" :aria-label="$t('orders.filter_status')" @change="setStatus(($event.target as HTMLSelectElement).value)">
+        <option value="">{{ $t('orders.all_statuses') }}</option>
+        <option v-for="s in ORDER_STATUSES" :key="s" :value="s">{{ orderStatusLabel(s) }}</option>
       </select>
     </div>
 
@@ -58,17 +60,17 @@ function setStatus(value: string): void {
     </div>
 
     <template v-else-if="result">
-      <EmptyState v-if="result.data.length === 0" title="No orders yet" text="When you place an order it will show up here.">
-        <RouterLink to="/products" class="btn btn-primary">Start shopping</RouterLink>
+      <EmptyState v-if="result.data.length === 0" :title="$t('orders.none_title')" :text="$t('orders.none_text')">
+        <RouterLink to="/products" class="btn btn-primary">{{ $t('cart.start_shopping') }}</RouterLink>
       </EmptyState>
       <div v-else class="stack">
         <RouterLink v-for="o in result.data" :key="o.id" :to="{ name: 'order', params: { id: o.id } }" class="order card">
           <div>
-            <strong>Order #{{ o.id }}</strong>
-            <div class="muted small">{{ formatDateTime(o.created_at) }} · {{ o.item_count }} items</div>
+            <strong>{{ $t('orders.order_no', { id: o.id }) }}</strong>
+            <div class="muted small">{{ formatDateTime(o.created_at) }} · {{ $tn('orders.items', o.item_count) }}</div>
           </div>
           <StatusBadge :status="o.status" />
-          <span class="price">{{ formatMoney(o.total_cents) }}</span>
+          <span class="price">{{ formatOrderAmount(o.currency_total_minor, o) }}</span>
         </RouterLink>
       </div>
       <PaginationBar :meta="result.meta" @change="(p) => router.push({ query: { ...route.query, page: String(p) } })" />

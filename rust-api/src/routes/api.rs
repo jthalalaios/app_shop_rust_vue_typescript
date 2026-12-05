@@ -8,12 +8,12 @@
 use axum::{
     Router,
     middleware::from_fn_with_state,
-    routing::{get, patch, post, put},
+    routing::{delete, get, patch, post, put},
 };
 
 use crate::{
     http::{
-        controllers::{admin, auth, catalog, orders},
+        controllers::{admin, auth, catalog, chat, currencies, meta, oauth, orders, realtime, support},
         middleware::auth::{authenticate, require_permission},
     },
     policies::Permission,
@@ -27,11 +27,19 @@ fn can(router: Router<AppState>, permission: Permission) -> Router<AppState> {
 
 pub fn routes(state: AppState) -> Router<AppState> {
     let public = Router::new()
+        .route("/meta", get(meta::show))
         .route("/auth/register", post(auth::register))
         .route("/auth/login", post(auth::login))
+        // Browser navigations of the Google sign-in flow, then the code exchange
+        .route("/auth/google/redirect", get(oauth::redirect))
+        .route("/auth/google/callback", get(oauth::callback))
+        .route("/auth/google/exchange", post(oauth::exchange))
         .route("/categories", get(catalog::categories))
         .route("/products", get(catalog::products))
-        .route("/products/{id}", get(catalog::product));
+        .route("/products/{id}", get(catalog::product))
+        .route("/currencies", get(currencies::index))
+        // Authenticated by its single-use ticket (browsers cannot send headers on a WebSocket)
+        .route("/ws", get(realtime::connect));
 
     // Any authenticated user; handlers check ownership (policies)
     let account = Router::new()
@@ -40,9 +48,31 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/auth/logout", post(auth::logout))
         .route("/auth/logout-all", post(auth::logout_all))
         .route("/auth/password", put(auth::change_password))
+        .route("/auth/preferences", patch(auth::update_preferences))
+        .route("/auth/google", delete(oauth::unlink))
+        .route("/auth/google/link", post(oauth::link))
         .route("/orders", get(orders::index).post(orders::store))
         .route("/orders/{id}", get(orders::show))
-        .route("/orders/{id}/cancel", post(orders::cancel));
+        .route("/orders/{id}/cancel", post(orders::cancel))
+        .route("/realtime/ticket", post(realtime::ticket))
+        .route("/chat/messages", get(chat::history))
+        .route("/support/conversations", get(support::index).post(support::store))
+        .route("/support/conversations/{id}", get(support::show))
+        .route("/support/conversations/{id}/close", post(support::close));
+
+    let chat_moderation = can(
+        Router::new().route("/chat/mutes", get(chat::mutes).post(chat::mute)).route("/chat/mutes/{id}", delete(chat::unmute)),
+        Permission::ChatModerate,
+    );
+    let support_staff =
+        can(Router::new().route("/support/conversations/{id}/accept", post(support::accept)), Permission::SupportManage);
+    let currencies_admin = can(
+        Router::new()
+            .route("/admin/currencies", get(currencies::admin_index))
+            .route("/admin/currencies/refresh", post(currencies::refresh))
+            .route("/admin/currencies/{code}", patch(currencies::update)),
+        Permission::CurrenciesManage,
+    );
 
     let catalog_admin = can(
         Router::new()
@@ -78,6 +108,9 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .merge(dashboard)
         .merge(users_view)
         .merge(users_manage)
+        .merge(chat_moderation)
+        .merge(support_staff)
+        .merge(currencies_admin)
         // Outermost on this group: runs before every `can` layer above
         .route_layer(from_fn_with_state(state, authenticate));
 

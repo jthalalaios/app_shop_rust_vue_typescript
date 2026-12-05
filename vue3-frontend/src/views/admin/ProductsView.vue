@@ -10,10 +10,13 @@ import PaginationBar from '@/components/PaginationBar.vue'
 import ProductImage from '@/components/ProductImage.vue'
 import { useDebounced } from '@/composables/useDebounced'
 import { useLatest } from '@/composables/useLatest'
+import { formatNumber, t } from '@/i18n'
+import { useCurrencyStore } from '@/stores/currency'
 import { useToastStore } from '@/stores/toast'
-import { centsToInput, formatMoney, toCents } from '@/utils/format'
+import { centsToInput, toCents } from '@/utils/format'
 
 const toast = useToastStore()
+const currency = useCurrencyStore()
 const latest = useLatest()
 
 const categories = ref<Category[]>([])
@@ -47,7 +50,7 @@ async function load(): Promise<void> {
     const page = await latest((signal) => adminApi.products(query, signal))
     if (page) result.value = page
   } catch (err) {
-    toast.error(err, 'Could not load products.')
+    toast.error(err, t('admin.products.load_failed'))
   } finally {
     loading.value = false
   }
@@ -84,7 +87,7 @@ function openEditor(product: Product | null): void {
 async function save(): Promise<void> {
   const price = toCents(form.price)
   if (price === undefined) {
-    errors.value = { price_cents: ['Enter a valid price.'] }
+    errors.value = { price_cents: [t('admin.products.invalid_price')] }
     return
   }
   const input: ProductInput = {
@@ -95,32 +98,50 @@ async function save(): Promise<void> {
     stock: Number(form.stock),
     image_url: form.image_url.trim() || null,
     is_active: form.is_active,
+    // Optimistic lock: refused (409) if someone changed the product since the form opened
+    version: editing.value?.version,
   }
   saving.value = true
   errors.value = {}
   try {
     if (editing.value) {
       await adminApi.updateProduct(editing.value.id, input)
-      toast.success('Product updated.')
+      toast.success(t('admin.products.updated'))
     } else {
       await adminApi.createProduct(input)
-      toast.success('Product created.')
+      toast.success(t('admin.products.created'))
     }
     editorOpen.value = false
     await load()
   } catch (err) {
     if (err instanceof ApiError && err.isValidation) errors.value = err.errors
+    else if (err instanceof ApiError && err.code === 'products.stale' && editing.value) await reloadStale(editing.value.id)
     else toast.error(err)
   } finally {
     saving.value = false
   }
 }
 
+/**
+ * Someone else saved the product (or an order changed its stock) after the form was opened:
+ * show the current version instead of overwriting it, and let the admin re-apply their edit.
+ */
+async function reloadStale(id: number): Promise<void> {
+  try {
+    const fresh = await adminApi.product(id)
+    openEditor(fresh)
+    toast.push(t('admin.products.stale_reloaded'), 'info', 8000)
+  } catch (err) {
+    toast.error(err)
+  }
+  await load()
+}
+
 async function remove(product: Product): Promise<void> {
-  if (!window.confirm(`Delete “${product.name}”? Past orders keep their copy of the name and price.`)) return
+  if (!window.confirm(t('admin.products.delete_confirm', { name: product.name }))) return
   try {
     await adminApi.deleteProduct(product.id)
-    toast.success('Product deleted.')
+    toast.success(t('admin.products.deleted'))
     await load()
   } catch (err) {
     toast.error(err)
@@ -134,36 +155,36 @@ const first = (field: string) => errors.value[field]?.[0]
   <div>
     <div class="page-head">
       <div>
-        <h1>Products</h1>
-        <p class="muted">{{ result?.meta.total.toLocaleString() ?? '…' }} products in the catalog</p>
+        <h1>{{ $t('titles.admin_products') }}</h1>
+        <p class="muted">{{ result ? $tn('admin.products.count', result.meta.total) : '…' }}</p>
       </div>
-      <button class="btn btn-primary" type="button" :disabled="categories.length === 0" @click="openEditor(null)">+ New product</button>
+      <button class="btn btn-primary" type="button" :disabled="categories.length === 0" @click="openEditor(null)">{{ $t('admin.products.new') }}</button>
     </div>
 
     <div class="toolbar">
-      <input v-model="search" class="input" type="search" placeholder="Search by name…" aria-label="Search products" maxlength="100" />
-      <select v-model="filters.category_id" class="select" aria-label="Category" @change="filters.page = 1">
-        <option value="">All categories</option>
+      <input v-model="search" class="input" type="search" :placeholder="$t('admin.products.search')" :aria-label="$t('nav.search_label')" maxlength="100" />
+      <select v-model="filters.category_id" class="select" :aria-label="$t('admin.products.category')" @change="filters.page = 1">
+        <option value="">{{ $t('admin.products.all_categories') }}</option>
         <option v-for="c in categories" :key="c.id" :value="c.id">{{ c.name }}</option>
       </select>
-      <select v-model="filters.status" class="select" aria-label="Status" @change="filters.page = 1">
-        <option value="all">All statuses</option>
-        <option value="active">Active</option>
-        <option value="inactive">Hidden</option>
+      <select v-model="filters.status" class="select" :aria-label="$t('common.status')" @change="filters.page = 1">
+        <option value="all">{{ $t('admin.products.all_statuses') }}</option>
+        <option value="active">{{ $t('admin.products.visible') }}</option>
+        <option value="inactive">{{ $t('admin.products.hidden') }}</option>
       </select>
     </div>
 
-    <EmptyState v-if="result && result.data.length === 0" title="No products match" text="Change the filters or create a product." />
+    <EmptyState v-if="result && result.data.length === 0" :title="$t('admin.products.none_title')" :text="$t('admin.products.none_text')" />
     <div v-else class="table-wrap" :class="{ dimmed: loading }">
       <table class="table">
         <thead>
           <tr>
-            <th>Product</th>
-            <th>Category</th>
-            <th class="num">Price</th>
-            <th class="num">Stock</th>
-            <th>Status</th>
-            <th class="num">Actions</th>
+            <th>{{ $t('admin.products.product') }}</th>
+            <th>{{ $t('admin.products.category') }}</th>
+            <th class="num">{{ $t('admin.products.price') }}</th>
+            <th class="num">{{ $t('admin.products.stock') }}</th>
+            <th>{{ $t('common.status') }}</th>
+            <th class="num">{{ $t('common.actions') }}</th>
           </tr>
         </thead>
         <tbody>
@@ -181,16 +202,16 @@ const first = (field: string) => errors.value[field]?.[0]
               </div>
             </td>
             <td>{{ p.category_name }}</td>
-            <td class="num">{{ formatMoney(p.price_cents) }}</td>
+            <td class="num">{{ currency.formatBase(p.price_cents) }}</td>
             <td class="num">
-              <span :class="{ 'badge badge-danger': p.stock === 0, 'badge badge-warning': p.stock > 0 && p.stock < 10 }">{{ p.stock }}</span>
+              <span :class="{ 'badge badge-danger': p.stock === 0, 'badge badge-warning': p.stock > 0 && p.stock < 10 }">{{ formatNumber(p.stock) }}</span>
             </td>
             <td>
-              <span class="badge" :class="p.is_active ? 'badge-success' : ''">{{ p.is_active ? 'Active' : 'Hidden' }}</span>
+              <span class="badge" :class="p.is_active ? 'badge-success' : ''">{{ p.is_active ? $t('common.active') : $t('common.hidden') }}</span>
             </td>
             <td class="num actions">
-              <button class="btn btn-sm" type="button" @click="openEditor(p)">Edit</button>
-              <button class="btn btn-sm btn-danger" type="button" @click="remove(p)">Delete</button>
+              <button class="btn btn-sm" type="button" @click="openEditor(p)">{{ $t('common.edit') }}</button>
+              <button class="btn btn-sm btn-danger" type="button" @click="remove(p)">{{ $t('common.delete') }}</button>
             </td>
           </tr>
         </tbody>
@@ -198,48 +219,48 @@ const first = (field: string) => errors.value[field]?.[0]
     </div>
     <PaginationBar v-if="result" :meta="result.meta" @change="(p) => (filters.page = p)" />
 
-    <ModalDialog :open="editorOpen" :title="editing ? `Edit ${editing.name}` : 'New product'" wide @close="editorOpen = false">
+    <ModalDialog :open="editorOpen" :title="editing ? $t('admin.products.edit_title', { name: editing.name }) : $t('admin.products.new_title')" wide @close="editorOpen = false">
       <form class="form-grid" novalidate @submit.prevent="save">
         <div class="field full">
-          <label for="p-name">Name</label>
+          <label for="p-name">{{ $t('common.name') }}</label>
           <input id="p-name" v-model="form.name" class="input" required maxlength="200" :aria-invalid="!!first('name')" />
           <p v-if="first('name')" class="field-error">{{ first('name') }}</p>
         </div>
         <div class="field">
-          <label for="p-category">Category</label>
+          <label for="p-category">{{ $t('admin.products.category') }}</label>
           <select id="p-category" v-model="form.category_id" class="select" :aria-invalid="!!first('category_id')">
             <option v-for="c in categories" :key="c.id" :value="c.id">{{ c.name }}</option>
           </select>
           <p v-if="first('category_id')" class="field-error">{{ first('category_id') }}</p>
         </div>
         <div class="field">
-          <label for="p-price">Price (€)</label>
+          <label for="p-price">{{ $t('admin.products.price_label', { currency: currency.baseCode }) }}</label>
           <input id="p-price" v-model="form.price" class="input" type="number" min="0" step="0.01" required :aria-invalid="!!first('price_cents')" />
           <p v-if="first('price_cents')" class="field-error">{{ first('price_cents') }}</p>
         </div>
         <div class="field">
-          <label for="p-stock">Stock</label>
+          <label for="p-stock">{{ $t('admin.products.stock') }}</label>
           <input id="p-stock" v-model.number="form.stock" class="input" type="number" min="0" step="1" required :aria-invalid="!!first('stock')" />
           <p v-if="first('stock')" class="field-error">{{ first('stock') }}</p>
         </div>
         <div class="field">
-          <label for="p-image">Image URL (https, optional)</label>
+          <label for="p-image">{{ $t('admin.products.image') }}</label>
           <input id="p-image" v-model="form.image_url" class="input" type="url" placeholder="https://…" maxlength="2048" :aria-invalid="!!first('image_url')" />
           <p v-if="first('image_url')" class="field-error">{{ first('image_url') }}</p>
         </div>
         <div class="field full">
-          <label for="p-description">Description</label>
+          <label for="p-description">{{ $t('admin.products.description') }}</label>
           <textarea id="p-description" v-model="form.description" class="textarea" maxlength="5000" :aria-invalid="!!first('description')" />
           <p v-if="first('description')" class="field-error">{{ first('description') }}</p>
         </div>
         <label class="checkbox full">
           <input v-model="form.is_active" type="checkbox" />
-          Visible in the store
+          {{ $t('admin.products.visible_in_store') }}
         </label>
         <p v-if="first('body')" class="field-error full">{{ first('body') }}</p>
         <div class="row full end">
-          <button class="btn" type="button" @click="editorOpen = false">Cancel</button>
-          <button class="btn btn-primary" type="submit" :disabled="saving">{{ saving ? 'Saving…' : 'Save product' }}</button>
+          <button class="btn" type="button" @click="editorOpen = false">{{ $t('common.cancel') }}</button>
+          <button class="btn btn-primary" type="submit" :disabled="saving">{{ saving ? $t('common.saving') : $t('admin.products.save') }}</button>
         </div>
       </form>
     </ModalDialog>

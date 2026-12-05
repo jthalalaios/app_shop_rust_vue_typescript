@@ -2,18 +2,27 @@
 //!
 //! * products are locked `FOR UPDATE` in ascending id order, so two checkouts touching the
 //!   same products queue instead of deadlocking, and stock can never be oversold (the
-//!   `stock >= 0` CHECK is the backstop);
-//! * prices are read from the database, never trusted from the client;
-//! * cancelling puts the stock back, in the same transaction as the status change.
+//!   `stock >= 0` CHECK is the backstop, reported as a stock conflict, never a 500);
+//! * lock waits are bounded (`db::begin`) and a deadlock / lock timeout re-runs the whole
+//!   transaction (`db::retry`) before the client ever sees an error;
+//! * prices are read from the database, never trusted from the client, and converted to the
+//!   checkout currency in SQL with exact NUMERIC arithmetic; the order snapshots the rate;
+//! * cancelling puts the stock back, in the same transaction as the status change;
+//! * every stock change bumps `products.version`, so a back-office edit made from a form
+//!   loaded before the sale is refused instead of resurrecting sold stock.
 
 use std::collections::BTreeMap;
 
 use sqlx::FromRow;
 
 use crate::{
-    models::order::OrderStatus,
+    models::{currency::Currency, order::OrderStatus},
     state::AppState,
-    support::errors::{AppError, AppResult, FieldErrors},
+    support::{
+        db,
+        errors::{AppError, AppResult, FieldErrors, sqlstate},
+        i18n::Msg,
+    },
 };
 
 pub struct Shipping {
@@ -38,55 +47,89 @@ struct LockedProduct {
     price_cents: i64,
     stock: i32,
     is_active: bool,
+    /// Unit price in the checkout currency's minor unit
+    currency_price_minor: i64,
+}
+
+fn total_too_large() -> AppError {
+    AppError::BadRequest(Msg::new("orders.total_too_large"))
 }
 
 /// Places an order; returns its id and the products whose stock changed
-pub async fn place(state: &AppState, user_id: i64, lines: Vec<Line>, shipping: Shipping) -> AppResult<(i64, Vec<i64>)> {
+pub async fn place(
+    state: &AppState,
+    user_id: i64,
+    lines: &[Line],
+    shipping: &Shipping,
+    currency: Option<&str>,
+) -> AppResult<(i64, Vec<i64>)> {
     // Merge duplicate products (quantities add up); BTreeMap also sorts by id = lock order
     let mut merged: BTreeMap<i64, (usize, i32)> = BTreeMap::new();
     for line in lines {
         let entry = merged.entry(line.product_id).or_insert((line.index, 0));
         entry.1 = entry.1.saturating_add(line.quantity);
     }
-    let ids: Vec<i64> = merged.keys().copied().collect();
+    db::retry("orders.place", || place_once(state, user_id, &merged, shipping, currency)).await
+}
 
-    let mut tx = state.db.begin().await?;
-    let locked: Vec<LockedProduct> =
-        sqlx::query_as("SELECT id, name, price_cents, stock, is_active FROM products WHERE id = ANY($1) ORDER BY id FOR UPDATE")
-            .bind(&ids)
-            .fetch_all(&mut *tx)
-            .await?;
+async fn place_once(
+    state: &AppState,
+    user_id: i64,
+    merged: &BTreeMap<i64, (usize, i32)>,
+    shipping: &Shipping,
+    currency: Option<&str>,
+) -> AppResult<(i64, Vec<i64>)> {
+    let ids: Vec<i64> = merged.keys().copied().collect();
+    let mut tx = db::begin(&state.db).await?;
+
+    let rate = Currency::checkout_rate(&mut tx, currency, state.config.exchange_rates.max_age)
+        .await?
+        .ok_or_else(|| AppError::field("currency", "currency.unavailable"))?;
+
+    // round() on NUMERIC rounds half away from zero, the usual rule for money.
+    // price_cents is 1/100 of the base unit; the target minor unit is 10^-minor_unit.
+    let locked: Vec<LockedProduct> = sqlx::query_as(
+        "SELECT id, name, price_cents, stock, is_active,
+                round(price_cents::numeric * $2::numeric * power(10::numeric, $3::int - 2))::bigint AS currency_price_minor
+         FROM products WHERE id = ANY($1) ORDER BY id FOR UPDATE",
+    )
+    .bind(&ids)
+    .bind(&rate.rate)
+    .bind(i32::from(rate.minor_unit))
+    .fetch_all(&mut *tx)
+    .await?;
     let by_id: BTreeMap<i64, &LockedProduct> = locked.iter().map(|p| (p.id, p)).collect();
 
     let mut errors = FieldErrors::new();
     let mut total: i64 = 0;
-    let (mut names, mut prices, mut quantities) = (Vec::new(), Vec::new(), Vec::new());
-    for (product_id, (index, quantity)) in &merged {
+    let mut currency_total: i64 = 0;
+    let (mut names, mut prices, mut currency_prices, mut quantities) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for (product_id, (index, quantity)) in merged {
         match by_id.get(product_id) {
             Some(p) if p.is_active => {
                 if p.stock < *quantity {
                     let msg = if p.stock == 0 {
-                        format!("{} is out of stock.", p.name)
+                        Msg::new("orders.out_of_stock").arg("name", &p.name)
                     } else {
-                        format!("Only {} of {} left in stock.", p.stock, p.name)
+                        Msg::new("orders.only_left").arg("count", p.stock).arg("name", &p.name)
                     };
                     errors.entry(format!("items.{index}.quantity")).or_default().push(msg);
                     continue;
                 }
-                let line_total = p
-                    .price_cents
-                    .checked_mul(i64::from(*quantity))
-                    .ok_or_else(|| AppError::BadRequest("Order total is too large.".into()))?;
-                total = total.checked_add(line_total).ok_or_else(|| AppError::BadRequest("Order total is too large.".into()))?;
+                let qty = i64::from(*quantity);
+                total = p.price_cents.checked_mul(qty).and_then(|line| total.checked_add(line)).ok_or_else(total_too_large)?;
+                currency_total = p
+                    .currency_price_minor
+                    .checked_mul(qty)
+                    .and_then(|line| currency_total.checked_add(line))
+                    .ok_or_else(total_too_large)?;
                 names.push(p.name.clone());
                 prices.push(p.price_cents);
+                currency_prices.push(p.currency_price_minor);
                 quantities.push(*quantity);
             }
             _ => {
-                errors
-                    .entry(format!("items.{index}.product_id"))
-                    .or_default()
-                    .push("This product is no longer available.".to_owned());
+                errors.entry(format!("items.{index}.product_id")).or_default().push(Msg::new("orders.unavailable"));
             }
         }
     }
@@ -95,18 +138,26 @@ pub async fn place(state: &AppState, user_id: i64, lines: Vec<Line>, shipping: S
     }
 
     sqlx::query(
-        "UPDATE products SET stock = products.stock - q.qty, updated_at = now()
+        "UPDATE products SET stock = products.stock - q.qty, version = products.version + 1, updated_at = now()
          FROM UNNEST($1::bigint[], $2::int[]) AS q(id, qty)
          WHERE products.id = q.id",
     )
     .bind(&ids)
     .bind(&quantities)
     .execute(&mut *tx)
-    .await?;
+    .await
+    .map_err(|e| match &e {
+        // Unreachable while the rows are locked above; kept as the last line of defence
+        sqlx::Error::Database(d) if d.code().as_deref() == Some(sqlstate::CHECK_VIOLATION) => {
+            AppError::Conflict(Msg::new("orders.stock_changed"))
+        }
+        _ => e.into(),
+    })?;
 
     let order_id: i64 = sqlx::query_scalar(
-        "INSERT INTO orders (user_id, total_cents, shipping_name, shipping_address, shipping_city, shipping_postal_code, notes)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+        "INSERT INTO orders (user_id, total_cents, shipping_name, shipping_address, shipping_city, shipping_postal_code, notes,
+                             currency, exchange_rate, currency_minor_unit, currency_total_minor)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $10, $11) RETURNING id",
     )
     .bind(user_id)
     .bind(total)
@@ -115,18 +166,23 @@ pub async fn place(state: &AppState, user_id: i64, lines: Vec<Line>, shipping: S
     .bind(&shipping.city)
     .bind(&shipping.postal_code)
     .bind(&shipping.notes)
+    .bind(&rate.code)
+    .bind(&rate.rate)
+    .bind(rate.minor_unit)
+    .bind(currency_total)
     .fetch_one(&mut *tx)
     .await?;
 
     sqlx::query(
-        "INSERT INTO order_items (order_id, product_id, product_name, unit_price_cents, quantity)
-         SELECT $1, * FROM UNNEST($2::bigint[], $3::text[], $4::bigint[], $5::int[])",
+        "INSERT INTO order_items (order_id, product_id, product_name, unit_price_cents, quantity, currency_unit_price_minor)
+         SELECT $1, * FROM UNNEST($2::bigint[], $3::text[], $4::bigint[], $5::int[], $6::bigint[])",
     )
     .bind(order_id)
     .bind(&ids)
     .bind(&names)
     .bind(&prices)
     .bind(&quantities)
+    .bind(&currency_prices)
     .execute(&mut *tx)
     .await?;
 
@@ -135,6 +191,7 @@ pub async fn place(state: &AppState, user_id: i64, lines: Vec<Line>, shipping: S
 }
 
 /// Who asks for a status change
+#[derive(Clone, Copy)]
 pub enum Actor {
     /// The customer: may only cancel their own pending order
     Customer(i64),
@@ -144,7 +201,11 @@ pub enum Actor {
 
 /// Moves an order through its lifecycle; returns products whose stock was restored
 pub async fn transition(state: &AppState, order_id: i64, next: OrderStatus, actor: Actor) -> AppResult<Vec<i64>> {
-    let mut tx = state.db.begin().await?;
+    db::retry("orders.transition", || transition_once(state, order_id, next, actor)).await
+}
+
+async fn transition_once(state: &AppState, order_id: i64, next: OrderStatus, actor: Actor) -> AppResult<Vec<i64>> {
+    let mut tx = db::begin(&state.db).await?;
     let row: Option<(i64, String)> = sqlx::query_as("SELECT user_id, status FROM orders WHERE id = $1 FOR UPDATE")
         .bind(order_id)
         .fetch_optional(&mut *tx)
@@ -158,11 +219,13 @@ pub async fn transition(state: &AppState, order_id: i64, next: OrderStatus, acto
             return Err(AppError::NotFound);
         }
         if !(current == OrderStatus::Pending && next == OrderStatus::Cancelled) {
-            return Err(AppError::Conflict("Only pending orders can be cancelled.".into()));
+            return Err(AppError::conflict("orders.only_pending_cancellable"));
         }
     }
     if !current.can_become(next) {
-        return Err(AppError::Conflict(format!("An order cannot go from {} to {}.", current.as_str(), next.as_str())));
+        return Err(AppError::Conflict(
+            Msg::new("orders.invalid_transition").arg("from", current.as_str()).arg("to", next.as_str()),
+        ));
     }
 
     let mut restored = Vec::new();
@@ -176,7 +239,7 @@ pub async fn transition(state: &AppState, order_id: i64, next: OrderStatus, acto
         .execute(&mut *tx)
         .await?;
         restored = sqlx::query_scalar(
-            "UPDATE products p SET stock = p.stock + i.quantity, updated_at = now()
+            "UPDATE products p SET stock = p.stock + i.quantity, version = p.version + 1, updated_at = now()
              FROM order_items i WHERE i.order_id = $1 AND p.id = i.product_id
              RETURNING p.id",
         )

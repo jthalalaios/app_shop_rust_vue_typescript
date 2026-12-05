@@ -43,7 +43,7 @@ pub fn product_filter(q: ProductIndexQuery, visibility: Visibility) -> AppResult
     if let (Some(min), Some(max)) = (q.min_price, q.max_price)
         && min > max
     {
-        return Err(AppError::field("max_price", "The maximum price must be greater than the minimum price."));
+        return Err(AppError::field("max_price", "validation.max_price_below_min"));
     }
     let filter = ProductFilter {
         search: q.search,

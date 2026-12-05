@@ -49,7 +49,13 @@ pub struct Order {
     pub user_name: String,
     pub user_email: String,
     pub status: String,
+    /// Base currency (EUR) total, in cents: what revenue reports add up
     pub total_cents: i64,
+    /// The currency the customer chose, the exact rate used and the total they were charged
+    pub currency: String,
+    pub exchange_rate: String,
+    pub currency_minor_unit: i16,
+    pub currency_total_minor: i64,
     pub item_count: i64,
     pub shipping_name: String,
     pub shipping_address: String,
@@ -68,9 +74,13 @@ pub struct OrderItem {
     pub unit_price_cents: i64,
     pub quantity: i32,
     pub line_total_cents: i64,
+    pub currency_unit_price_minor: i64,
+    pub currency_line_total_minor: i64,
 }
 
 const SELECT: &str = "SELECT o.id, o.user_id, u.name AS user_name, u.email AS user_email, o.status, o.total_cents,
+        o.currency::text AS currency, trim_scale(o.exchange_rate)::text AS exchange_rate, o.currency_minor_unit,
+        o.currency_total_minor,
         (SELECT COALESCE(sum(i.quantity), 0)::bigint FROM order_items i WHERE i.order_id = o.id) AS item_count,
         o.shipping_name, o.shipping_address, o.shipping_city, o.shipping_postal_code, o.notes, o.created_at, o.updated_at
      FROM orders o JOIN users u ON u.id = o.user_id";
@@ -122,7 +132,8 @@ impl Order {
 
     pub async fn items(db: &PgPool, order_id: i64) -> sqlx::Result<Vec<OrderItem>> {
         sqlx::query_as(
-            "SELECT id, product_id, product_name, unit_price_cents, quantity, unit_price_cents * quantity AS line_total_cents
+            "SELECT id, product_id, product_name, unit_price_cents, quantity, unit_price_cents * quantity AS line_total_cents,
+                 currency_unit_price_minor, currency_unit_price_minor * quantity AS currency_line_total_minor
              FROM order_items WHERE order_id = $1 ORDER BY id",
         )
         .bind(order_id)

@@ -4,15 +4,20 @@ import { computed, ref, watch } from 'vue'
 import { ordersApi } from '@/api'
 import { ApiError } from '@/api/http'
 import type { Order } from '@/api/types'
+import { Permission } from '@/auth/permissions'
 import EmptyState from '@/components/EmptyState.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
+import { t } from '@/i18n'
+import { orderStatusLabel } from '@/i18n/labels'
 import { useAuthStore } from '@/stores/auth'
+import { useCurrencyStore } from '@/stores/currency'
 import { useToastStore } from '@/stores/toast'
-import { formatDateTime, formatMoney } from '@/utils/format'
+import { formatDateTime, formatOrderAmount } from '@/utils/format'
 
 const props = defineProps<{ id: number }>()
 const auth = useAuthStore()
 const toast = useToastStore()
+const currency = useCurrencyStore()
 
 const order = ref<Order | null>(null)
 const notFound = ref(false)
@@ -20,7 +25,11 @@ const cancelling = ref(false)
 
 const STEPS = ['pending', 'paid', 'shipped', 'delivered'] as const
 const stepIndex = computed(() => (order.value ? STEPS.indexOf(order.value.status as (typeof STEPS)[number]) : -1))
-const canCancel = computed(() => order.value?.status === 'pending' && order.value.user_id === auth.user?.id)
+const isOwner = computed(() => order.value?.user_id === auth.user?.id)
+const canCancel = computed(() => order.value?.status === 'pending' && isOwner.value)
+const canAskHelp = computed(() => isOwner.value && auth.can(Permission.SupportCreate))
+/** Charged in another currency than the base: show the locked-in rate and the base amount */
+const converted = computed(() => order.value !== null && order.value.currency !== currency.baseCode)
 
 watch(
   () => props.id,
@@ -30,18 +39,18 @@ watch(
       order.value = await ordersApi.get(id)
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) notFound.value = true
-      else toast.error(err, 'Could not load the order.')
+      else toast.error(err, t('order.load_failed'))
     }
   },
   { immediate: true },
 )
 
 async function cancel(): Promise<void> {
-  if (!order.value || !window.confirm('Cancel this order? Items go back in stock.')) return
+  if (!order.value || !window.confirm(t('order.cancel_confirm'))) return
   cancelling.value = true
   try {
     order.value = await ordersApi.cancel(order.value.id)
-    toast.success('Order cancelled.')
+    toast.success(t('order.cancelled_toast'))
   } catch (err) {
     toast.error(err)
   } finally {
@@ -52,8 +61,8 @@ async function cancel(): Promise<void> {
 
 <template>
   <div class="container page">
-    <EmptyState v-if="notFound" title="Order not found" text="It does not exist or belongs to another account.">
-      <RouterLink to="/orders" class="btn btn-primary">My orders</RouterLink>
+    <EmptyState v-if="notFound" :title="$t('order.not_found_title')" :text="$t('order.not_found_text')">
+      <RouterLink to="/orders" class="btn btn-primary">{{ $t('nav.my_orders') }}</RouterLink>
     </EmptyState>
 
     <div v-else-if="!order" class="skeleton" style="height: 320px; border-radius: 14px" />
@@ -61,56 +70,75 @@ async function cancel(): Promise<void> {
     <template v-else>
       <div class="page-head">
         <div>
-          <h1>Order #{{ order.id }}</h1>
-          <p class="muted">Placed {{ formatDateTime(order.created_at) }}</p>
+          <h1>{{ $t('order.title', { id: order.id }) }}</h1>
+          <p class="muted">{{ $t('order.placed', { date: formatDateTime(order.created_at) }) }}</p>
         </div>
         <div class="row">
           <StatusBadge :status="order.status" />
-          <button v-if="canCancel" class="btn btn-danger btn-sm" type="button" :disabled="cancelling" @click="cancel">Cancel order</button>
+          <button v-if="canCancel" class="btn btn-danger btn-sm" type="button" :disabled="cancelling" @click="cancel">{{ $t('order.cancel') }}</button>
+          <RouterLink v-if="canAskHelp" :to="{ name: 'support', query: { order: order.id } }" class="btn btn-sm">{{ $t('order.help') }}</RouterLink>
         </div>
       </div>
 
-      <ol v-if="order.status !== 'cancelled'" class="progress card" aria-label="Order progress">
+      <ol v-if="order.status !== 'cancelled'" class="progress card" :aria-label="$t('order.progress')">
         <li v-for="(step, i) in STEPS" :key="step" :class="{ done: i <= stepIndex, current: i === stepIndex }">
           <span class="dot" aria-hidden="true" />
-          <span class="step-label">{{ step }}</span>
+          <span class="step-label">{{ orderStatusLabel(step) }}</span>
         </li>
       </ol>
-      <p v-else class="alert">This order was cancelled.</p>
+      <p v-else class="alert">{{ $t('order.was_cancelled') }}</p>
 
       <div class="grid">
         <section class="table-wrap">
           <table class="table">
             <thead>
-              <tr><th>Product</th><th class="num">Price</th><th class="num">Qty</th><th class="num">Total</th></tr>
+              <tr>
+                <th>{{ $t('order.product') }}</th>
+                <th class="num">{{ $t('order.price') }}</th>
+                <th class="num">{{ $t('order.qty') }}</th>
+                <th class="num">{{ $t('order.total') }}</th>
+              </tr>
             </thead>
             <tbody>
               <tr v-for="item in order.items" :key="item.id">
                 <td>
                   <RouterLink v-if="item.product_id" :to="{ name: 'product', params: { id: item.product_id } }">{{ item.product_name }}</RouterLink>
-                  <span v-else>{{ item.product_name }} <span class="muted">(discontinued)</span></span>
+                  <span v-else>{{ item.product_name }} <span class="muted">{{ $t('order.discontinued') }}</span></span>
                 </td>
-                <td class="num">{{ formatMoney(item.unit_price_cents) }}</td>
+                <td class="num">{{ formatOrderAmount(item.currency_unit_price_minor, order) }}</td>
                 <td class="num">{{ item.quantity }}</td>
-                <td class="num">{{ formatMoney(item.line_total_cents) }}</td>
+                <td class="num">{{ formatOrderAmount(item.currency_line_total_minor, order) }}</td>
               </tr>
             </tbody>
             <tfoot>
-              <tr><td colspan="3"><strong>Total</strong></td><td class="num price">{{ formatMoney(order.total_cents) }}</td></tr>
+              <tr>
+                <td colspan="3"><strong>{{ $t('order.total') }}</strong></td>
+                <td class="num price">{{ formatOrderAmount(order.currency_total_minor, order) }}</td>
+              </tr>
             </tfoot>
           </table>
+          <p v-if="converted" class="muted small rate-note">
+            {{
+              $t('order.charged_in', {
+                currency: order.currency,
+                base: currency.baseCode,
+                rate: order.exchange_rate,
+                amount: currency.formatBase(order.total_cents),
+              })
+            }}
+          </p>
         </section>
 
         <aside class="card">
           <div class="card-body">
-            <h2 class="card-title">Shipping to</h2>
+            <h2 class="card-title">{{ $t('order.shipping_to') }}</h2>
             <address>
               <strong>{{ order.shipping_name }}</strong><br />
               {{ order.shipping_address }}<br />
               {{ order.shipping_postal_code }} {{ order.shipping_city }}
             </address>
             <p v-if="order.notes" class="muted notes">“{{ order.notes }}”</p>
-            <p v-if="order.user_id !== auth.user?.id" class="muted small">Customer: {{ order.user_name }} ({{ order.user_email }})</p>
+            <p v-if="!isOwner" class="muted small">{{ $t('order.customer', { name: order.user_name, email: order.user_email }) }}</p>
           </div>
         </aside>
       </div>

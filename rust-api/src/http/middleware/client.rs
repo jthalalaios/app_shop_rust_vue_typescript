@@ -51,7 +51,7 @@ pub async fn identify_and_throttle(State(state): State<AppState>, mut req: Reque
     };
 
     let mut response = match decision {
-        Some(d) if !d.allowed => AppError::TooManyRequests { retry_after: d.retry_after }.into_response(),
+        Some(d) if !d.allowed => AppError::TooManyRequests { retry_after: d.retry_after, message: None }.into_response(),
         _ => next.run(req).await,
     };
     if let Some(d) = decision {

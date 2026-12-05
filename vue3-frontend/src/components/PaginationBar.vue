@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 
 import type { PageMeta } from '@/api/types'
+import { formatNumber } from '@/i18n'
 
 const props = defineProps<{ meta: PageMeta }>()
 const emit = defineEmits<{ change: [page: number] }>()
@@ -26,12 +27,12 @@ function go(page: number): void {
 </script>
 
 <template>
-  <nav v-if="meta.total > 0" class="pagination" aria-label="Pagination">
+  <nav v-if="meta.total > 0" class="pagination" :aria-label="$t('pagination.label')">
     <p class="muted summary">
-      Showing <strong>{{ meta.from ?? 0 }}–{{ meta.to ?? 0 }}</strong> of <strong>{{ meta.total.toLocaleString() }}</strong>
+      {{ $t('pagination.showing', { from: formatNumber(meta.from ?? 0), to: formatNumber(meta.to ?? 0), total: formatNumber(meta.total) }) }}
     </p>
     <div v-if="meta.last_page > 1" class="pages">
-      <button class="btn btn-sm" type="button" :disabled="meta.current_page <= 1" aria-label="Previous page" @click="go(meta.current_page - 1)">‹</button>
+      <button class="btn btn-sm" type="button" :disabled="meta.current_page <= 1" :aria-label="$t('common.previous')" @click="go(meta.current_page - 1)">‹</button>
       <template v-for="(p, i) in pages" :key="`${p}-${i}`">
         <span v-if="p === '…'" class="gap" aria-hidden="true">…</span>
         <button
@@ -45,7 +46,7 @@ function go(page: number): void {
           {{ p }}
         </button>
       </template>
-      <button class="btn btn-sm" type="button" :disabled="meta.current_page >= meta.last_page" aria-label="Next page" @click="go(meta.current_page + 1)">›</button>
+      <button class="btn btn-sm" type="button" :disabled="meta.current_page >= meta.last_page" :aria-label="$t('common.next')" @click="go(meta.current_page + 1)">›</button>
     </div>
   </nav>
 </template>

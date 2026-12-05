@@ -7,13 +7,15 @@ import type { Product } from '@/api/types'
 import EmptyState from '@/components/EmptyState.vue'
 import ProductImage from '@/components/ProductImage.vue'
 import QuantityStepper from '@/components/QuantityStepper.vue'
+import { t } from '@/i18n'
 import { useCartStore } from '@/stores/cart'
+import { useCurrencyStore } from '@/stores/currency'
 import { useToastStore } from '@/stores/toast'
-import { formatMoney } from '@/utils/format'
 
 const props = defineProps<{ id: number }>()
 const cart = useCartStore()
 const toast = useToastStore()
+const currency = useCurrencyStore()
 
 const product = ref<Product | null>(null)
 const notFound = ref(false)
@@ -31,10 +33,10 @@ watch(
     quantity.value = 1
     try {
       product.value = await catalogApi.product(id)
-      document.title = `${product.value.name} · Shop`
+      document.title = `${product.value.name} · ${t('app.name')}`
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) notFound.value = true
-      else toast.error(err, 'Could not load the product.')
+      else toast.error(err, t('product.load_failed'))
     } finally {
       loading.value = false
     }
@@ -45,18 +47,18 @@ watch(
 function addToCart(): void {
   if (!product.value) return
   if (cart.add(product.value, quantity.value)) {
-    toast.success(`${quantity.value} × ${product.value.name} added to cart.`)
+    toast.success(t('product.added_qty', { qty: quantity.value, name: product.value.name }))
     quantity.value = 1
   } else {
-    toast.push('No more stock available for this product.', 'info')
+    toast.push(t('product.no_more_stock'), 'info')
   }
 }
 </script>
 
 <template>
   <div class="container page">
-    <EmptyState v-if="notFound" title="Product not found" text="It may have been removed or is no longer available.">
-      <RouterLink to="/products" class="btn btn-primary">Browse products</RouterLink>
+    <EmptyState v-if="notFound" :title="$t('product.not_found_title')" :text="$t('product.not_found_text')">
+      <RouterLink to="/products" class="btn btn-primary">{{ $t('product.browse') }}</RouterLink>
     </EmptyState>
 
     <div v-else-if="loading" class="detail">
@@ -70,8 +72,8 @@ function addToCart(): void {
     </div>
 
     <template v-else-if="product">
-      <nav class="crumbs muted" aria-label="Breadcrumb">
-        <RouterLink to="/products">Products</RouterLink>
+      <nav class="crumbs muted" :aria-label="$t('product.breadcrumb')">
+        <RouterLink to="/products">{{ $t('nav.products') }}</RouterLink>
         <span>/</span>
         <RouterLink :to="{ name: 'catalog', query: { category: product.category_id } }">{{ product.category_name }}</RouterLink>
       </nav>
@@ -83,11 +85,14 @@ function addToCart(): void {
           <span class="category">{{ product.category_name }}</span>
           <h1>{{ product.name }}</h1>
           <div class="price-line">
-            <span class="price big">{{ formatMoney(product.price_cents) }}</span>
-            <span v-if="product.stock === 0" class="badge badge-danger">Sold out</span>
-            <span v-else-if="product.stock <= 10" class="badge badge-warning">Only {{ product.stock }} left</span>
-            <span v-else class="badge badge-success">In stock</span>
+            <span class="price big">{{ currency.format(product.price_cents) }}</span>
+            <span v-if="product.stock === 0" class="badge badge-danger">{{ $t('product.sold_out') }}</span>
+            <span v-else-if="product.stock <= 10" class="badge badge-warning">{{ $t('product.only_left', { count: product.stock }) }}</span>
+            <span v-else class="badge badge-success">{{ $t('product.in_stock') }}</span>
           </div>
+          <p v-if="currency.isConverted" class="muted small">
+            {{ $t('money.converted_note', { currency: currency.active.code, base: currency.base.code }) }}
+          </p>
 
           <p class="description">{{ product.description }}</p>
 
@@ -95,17 +100,17 @@ function addToCart(): void {
             <div class="card-body stack">
               <div v-if="available > 0" class="row">
                 <QuantityStepper v-model="quantity" :max="available" />
-                <button class="btn btn-primary btn-lg spacer" type="button" @click="addToCart">Add to cart</button>
+                <button class="btn btn-primary btn-lg spacer" type="button" @click="addToCart">{{ $t('product.add_to_cart') }}</button>
               </div>
-              <p v-else-if="product.stock > 0" class="muted">You already have all available units in your cart.</p>
-              <button v-else class="btn btn-lg" type="button" disabled>Sold out</button>
+              <p v-else-if="product.stock > 0" class="muted">{{ $t('product.all_in_cart') }}</p>
+              <button v-else class="btn btn-lg" type="button" disabled>{{ $t('product.sold_out') }}</button>
               <p v-if="inCart" class="muted small">
-                {{ inCart }} in your cart · <RouterLink to="/cart">View cart</RouterLink>
+                {{ $t('product.in_cart', { count: inCart }) }} · <RouterLink to="/cart">{{ $t('product.view_cart') }}</RouterLink>
               </p>
               <ul class="perks muted">
-                <li>✓ Free shipping</li>
-                <li>✓ 30-day returns</li>
-                <li>✓ Secure checkout</li>
+                <li>{{ $t('product.perk_shipping') }}</li>
+                <li>{{ $t('product.perk_returns') }}</li>
+                <li>{{ $t('product.perk_secure') }}</li>
               </ul>
             </div>
           </div>

@@ -9,7 +9,10 @@ const toast = useToastStore()
     <TransitionGroup name="toast">
       <div v-for="t in toast.toasts" :key="t.id" class="toast" :class="t.kind">
         <span>{{ t.message }}</span>
-        <button type="button" aria-label="Dismiss" @click="toast.dismiss(t.id)">×</button>
+        <RouterLink v-if="t.action" :to="t.action.to" class="toast-action" @click="toast.dismiss(t.id)">
+          {{ t.action.label }}
+        </RouterLink>
+        <button type="button" :aria-label="$t('common.dismiss')" @click="toast.dismiss(t.id)">×</button>
       </div>
     </TransitionGroup>
   </div>
@@ -50,6 +53,11 @@ const toast = useToastStore()
 
 .toast span {
   flex: 1;
+}
+
+.toast-action {
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 .toast button {

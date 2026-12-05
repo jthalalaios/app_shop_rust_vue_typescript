@@ -4,20 +4,22 @@ import { computed } from 'vue'
 import type { Product } from '@/api/types'
 import ProductImage from '@/components/ProductImage.vue'
 import { useCartStore } from '@/stores/cart'
+import { t } from '@/i18n'
+import { useCurrencyStore } from '@/stores/currency'
 import { useToastStore } from '@/stores/toast'
-import { formatMoney } from '@/utils/format'
 
 const props = defineProps<{ product: Product }>()
 const cart = useCartStore()
 const toast = useToastStore()
+const currency = useCurrencyStore()
 
 const soldOut = computed(() => props.product.stock < 1)
 const lowStock = computed(() => props.product.stock > 0 && props.product.stock <= 10)
 const to = computed(() => ({ name: 'product', params: { id: props.product.id, slug: props.product.slug } }))
 
 function addToCart(): void {
-  if (cart.add(props.product)) toast.success(`${props.product.name} added to cart.`)
-  else toast.push('No more stock available for this product.', 'info')
+  if (cart.add(props.product)) toast.success(t('product.added', { name: props.product.name }))
+  else toast.push(t('product.no_more_stock'), 'info')
 }
 </script>
 
@@ -25,8 +27,8 @@ function addToCart(): void {
   <article class="product-card card">
     <RouterLink :to="to" class="media" tabindex="-1" aria-hidden="true">
       <ProductImage :name="product.name" :image-url="product.image_url" :category="product.category_name" />
-      <span v-if="soldOut" class="ribbon badge badge-danger">Sold out</span>
-      <span v-else-if="lowStock" class="ribbon badge badge-warning">Only {{ product.stock }} left</span>
+      <span v-if="soldOut" class="ribbon badge badge-danger">{{ $t('product.sold_out') }}</span>
+      <span v-else-if="lowStock" class="ribbon badge badge-warning">{{ $t('product.only_left', { count: product.stock }) }}</span>
     </RouterLink>
     <div class="body">
       <span class="category">{{ product.category_name }}</span>
@@ -35,10 +37,10 @@ function addToCart(): void {
       </h3>
       <p class="excerpt muted">{{ product.description }}</p>
       <div class="foot">
-        <span class="price">{{ formatMoney(product.price_cents) }}</span>
-        <button class="btn btn-primary btn-sm" type="button" :disabled="soldOut" :aria-label="`Add ${product.name} to cart`" @click="addToCart">
+        <span class="price">{{ currency.format(product.price_cents) }}</span>
+        <button class="btn btn-primary btn-sm" type="button" :disabled="soldOut" :aria-label="$t('product.add_named', { name: product.name })" @click="addToCart">
           <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z" /></svg>
-          Add
+          {{ $t('product.add') }}
         </button>
       </div>
     </div>

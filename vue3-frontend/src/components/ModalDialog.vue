@@ -41,7 +41,7 @@ onBeforeUnmount(() => {
         <div ref="panel" class="panel card" :class="{ wide }" role="dialog" aria-modal="true" :aria-label="title">
           <header class="head">
             <h2>{{ title }}</h2>
-            <button class="icon-btn" type="button" aria-label="Close" @click="emit('close')">×</button>
+            <button class="icon-btn" type="button" :aria-label="$t('common.close')" @click="emit('close')">×</button>
           </header>
           <div class="content">
             <slot />

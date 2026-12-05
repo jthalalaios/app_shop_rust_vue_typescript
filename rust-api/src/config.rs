@@ -20,10 +20,34 @@ impl AppEnv {
     }
 }
 
+/// Google OAuth 2.0 client (Google Cloud console -> APIs & Services -> Credentials)
+#[derive(Clone)]
+pub struct GoogleConfig {
+    pub client_id: String,
+    pub client_secret: String,
+    /// Must be registered on the client exactly: `<APP_URL>/api/v1/auth/google/callback`
+    pub redirect_uri: String,
+}
+
+/// exchangerate-api.com (v6). Without a key the refresh job stays off and only the base
+/// currency (EUR) is offered: no currency is ever sold at a made-up rate.
+#[derive(Clone)]
+pub struct ExchangeRateConfig {
+    pub api_key: Option<String>,
+    pub api_url: String,
+    /// How often rates are re-fetched (the free plan updates daily; 1,500 requests a month)
+    pub refresh_interval: Duration,
+    /// A currency whose rate is older than this is withdrawn from sale until the next refresh
+    pub max_age: Duration,
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub app_name: String,
     pub app_env: AppEnv,
+    /// Public origin of the SPA (`https://shop.example.com`): OAuth redirects back to it and
+    /// WebSocket handshakes must come from it
+    pub app_url: String,
     pub bind_addr: SocketAddr,
     pub log_json: bool,
 
@@ -50,6 +74,11 @@ pub struct Config {
     pub rate_limit_per_minute: u64,
     pub catalog_cache_ttl_secs: u64,
     pub request_timeout: Duration,
+
+    pub google: Option<GoogleConfig>,
+    pub exchange_rates: ExchangeRateConfig,
+    /// Minimum seconds between two global chat messages of the same user
+    pub chat_cooldown_secs: u64,
 }
 
 impl std::fmt::Debug for Config {
@@ -62,6 +91,9 @@ impl std::fmt::Debug for Config {
             .field("db_database", &self.db_database)
             .field("db_max_connections", &self.db_max_connections)
             .field("trusted_proxy_hops", &self.trusted_proxy_hops)
+            .field("app_url", &self.app_url)
+            .field("google_login", &self.google.is_some())
+            .field("exchange_rates_enabled", &self.exchange_rates.api_key.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -93,8 +125,9 @@ fn boolean(key: &str, default: bool) -> Result<bool> {
     }
 }
 
-/// RFC 3986 userinfo encoding, so any password works inside a redis:// URL
-fn percent_encode(raw: &str) -> String {
+/// RFC 3986 percent-encoding of everything but unreserved characters: safe inside a URL's
+/// userinfo (redis:// passwords), query or fragment
+pub fn percent_encode(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for b in raw.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
@@ -160,11 +193,63 @@ impl Config {
             bail!("AUTH_TOKEN_TTL_MINUTES must be between 5 and 43200");
         }
 
+        let app_url = match var("APP_URL") {
+            Some(url) => url,
+            None if app_env == AppEnv::Development => format!("http://localhost:{}", parsed::<u16>("HTTP_HOST_PORT", 8080)?),
+            None => bail!("environment variable APP_URL is required outside development"),
+        };
+        let app_url = app_url.trim_end_matches('/').to_owned();
+        let is_origin = matches!(
+            app_url.split_once("://"),
+            Some(("http" | "https", host)) if !host.is_empty() && !host.contains(['/', '?', '#', '@'])
+        );
+        if !is_origin {
+            bail!("APP_URL must be an origin such as https://shop.example.com (scheme and host, no path)");
+        }
+        if app_env.is_production() && !app_url.starts_with("https://") {
+            bail!("APP_URL must use https in production");
+        }
+
+        let google = match (var("GOOGLE_CLIENT_ID"), var("GOOGLE_CLIENT_SECRET")) {
+            (Some(client_id), Some(client_secret)) => Some(GoogleConfig {
+                client_id,
+                client_secret,
+                redirect_uri: var("GOOGLE_REDIRECT_URI").unwrap_or_else(|| format!("{app_url}/api/v1/auth/google/callback")),
+            }),
+            (None, None) => None,
+            _ => bail!("set both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET, or neither"),
+        };
+
+        let fx_refresh_minutes: u64 = parsed("EXCHANGE_RATE_REFRESH_MINUTES", 720)?;
+        if !(30..=10_080).contains(&fx_refresh_minutes) {
+            bail!("EXCHANGE_RATE_REFRESH_MINUTES must be between 30 and 10080");
+        }
+        let fx_max_age_hours: u64 = parsed("EXCHANGE_RATE_MAX_AGE_HOURS", 48)?;
+        if fx_max_age_hours * 60 <= fx_refresh_minutes {
+            bail!("EXCHANGE_RATE_MAX_AGE_HOURS must be longer than the refresh interval");
+        }
+        let fx_api_url = var("EXCHANGE_RATE_API_URL").unwrap_or_else(|| "https://v6.exchangerate-api.com/v6".into());
+        if !fx_api_url.starts_with("https://") {
+            bail!("EXCHANGE_RATE_API_URL must be an https:// URL (the API key travels in it)");
+        }
+        let exchange_rates = ExchangeRateConfig {
+            api_key: var("EXCHANGE_RATE_API_KEY"),
+            api_url: fx_api_url.trim_end_matches('/').to_owned(),
+            refresh_interval: Duration::from_secs(fx_refresh_minutes * 60),
+            max_age: Duration::from_secs(fx_max_age_hours * 3600),
+        };
+
+        let chat_cooldown_secs: u64 = parsed("CHAT_COOLDOWN_SECONDS", 10)?;
+        if !(1..=3600).contains(&chat_cooldown_secs) {
+            bail!("CHAT_COOLDOWN_SECONDS must be between 1 and 3600");
+        }
+
         let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
 
         Ok(Self {
             app_name: var("APP_NAME").unwrap_or_else(|| "Shop".into()),
             app_env,
+            app_url,
             bind_addr: SocketAddr::new(host, port),
             log_json: var("LOG_FORMAT").map(|f| f == "json").unwrap_or(app_env != AppEnv::Development),
 
@@ -189,6 +274,10 @@ impl Config {
             rate_limit_per_minute: parsed("RATE_LIMIT_PER_MINUTE", 300)?,
             catalog_cache_ttl_secs: parsed("CATALOG_CACHE_TTL_SECONDS", 30)?,
             request_timeout: Duration::from_secs(parsed("REQUEST_TIMEOUT_SECONDS", 30)?),
+
+            google,
+            exchange_rates,
+            chat_cooldown_secs,
         })
     }
 
@@ -201,5 +290,27 @@ impl Config {
             .password(&self.db_password)
             .ssl_mode(self.db_ssl_mode)
             .application_name("shop-api")
+    }
+
+    /// Whether a browser `Origin` may open a WebSocket: the app itself, an explicit CORS
+    /// origin, or (development only) any localhost port such as the Vite dev server
+    pub fn is_allowed_origin(&self, origin: &str) -> bool {
+        let origin = origin.trim_end_matches('/');
+        if origin.eq_ignore_ascii_case(&self.app_url)
+            || self.cors_allowed_origins.iter().any(|o| o.as_bytes() == origin.as_bytes())
+        {
+            return true;
+        }
+        if self.app_env == AppEnv::Development {
+            let host = origin.strip_prefix("http://").unwrap_or("");
+            let host =
+                host.rsplit_once(':').map_or(host, |(h, port)| if port.bytes().all(|b| b.is_ascii_digit()) { h } else { "" });
+            return matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+        }
+        false
+    }
+
+    pub fn is_secure(&self) -> bool {
+        self.app_url.starts_with("https://")
     }
 }

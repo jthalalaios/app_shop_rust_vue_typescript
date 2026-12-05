@@ -12,13 +12,14 @@ use crate::{
     state::AppState,
     support::{
         errors::{AppError, AppResult},
+        i18n::Msg,
         slug::slugify,
         validation::ValidatedJson,
     },
 };
 
 fn name_taken() -> AppError {
-    AppError::field("name", "A category with this name already exists.")
+    AppError::field("name", "categories.name_taken")
 }
 
 pub async fn index(State(state): State<AppState>) -> AppResult<Json<Vec<Category>>> {
@@ -55,12 +56,12 @@ pub async fn update(
 pub async fn destroy(State(state): State<AppState>, user: AuthUser, Id(id): Id) -> AppResult<StatusCode> {
     let in_use = Category::product_total(&state.db, id).await?;
     if in_use > 0 {
-        return Err(AppError::Conflict(format!("This category still has {in_use} products. Move or delete them first.")));
+        return Err(AppError::Conflict(Msg::new("categories.not_empty").arg("count", in_use)));
     }
     let deleted = Category::delete(&state.db, id).await.map_err(|e| match &e {
         // A product was added since the count above (ON DELETE RESTRICT)
         sqlx::Error::Database(db) if db.is_foreign_key_violation() => {
-            AppError::Conflict("This category still has products. Move or delete them first.".into())
+            AppError::Conflict(Msg::new("categories.not_empty").arg("count", 1))
         }
         _ => e.into(),
     })?;

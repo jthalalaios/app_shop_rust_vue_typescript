@@ -13,20 +13,23 @@ import ProductCard from '@/components/ProductCard.vue'
 import ProductGridSkeleton from '@/components/ProductGridSkeleton.vue'
 import { useDebounced } from '@/composables/useDebounced'
 import { useLatest } from '@/composables/useLatest'
+import { formatNumber, type MessageKey, t } from '@/i18n'
+import { useCurrencyStore } from '@/stores/currency'
 import { useToastStore } from '@/stores/toast'
-import { centsToInput, queryInt, queryString, toCents } from '@/utils/format'
+import { convertCents, minorToInput, queryInt, queryString, toBaseCents, toMinor } from '@/utils/format'
 
 const PER_PAGE = 24
-const SORTS: { value: ProductSort; label: string }[] = [
-  { value: 'newest', label: 'Newest' },
-  { value: 'price_asc', label: 'Price: low to high' },
-  { value: 'price_desc', label: 'Price: high to low' },
-  { value: 'name', label: 'Name A–Z' },
+const SORTS: { value: ProductSort; label: MessageKey }[] = [
+  { value: 'newest', label: 'catalog.sort_newest' },
+  { value: 'price_asc', label: 'catalog.sort_price_asc' },
+  { value: 'price_desc', label: 'catalog.sort_price_desc' },
+  { value: 'name', label: 'catalog.sort_name' },
 ]
 
 const route = useRoute()
 const router = useRouter()
 const toast = useToastStore()
+const currency = useCurrencyStore()
 const latest = useLatest()
 
 const categories = ref<Category[]>([])
@@ -52,8 +55,33 @@ const query = computed<ProductQuery>(() => {
 // Local form state, written back to the URL
 const search = ref(query.value.search ?? '')
 const debouncedSearch = useDebounced(search, 400)
-const minPrice = ref(centsToInput(query.value.min_price))
-const maxPrice = ref(centsToInput(query.value.max_price))
+
+// The URL keeps base-currency cents (what the API filters on); the inputs show the display
+// currency, converted both ways
+function centsToDisplay(cents: number | undefined): string {
+  if (cents === undefined) return ''
+  const c = currency.active
+  return minorToInput(c.is_base || !c.rate ? cents : convertCents(cents, c.rate, c.minor_unit), c.minor_unit)
+}
+
+function displayToCents(value: string, round: (n: number) => number): number | undefined {
+  const c = currency.active
+  const minor = toMinor(value, c.minor_unit)
+  if (minor === undefined) return undefined
+  const cents = c.is_base || !c.rate ? minor : toBaseCents(minor, c.rate, c.minor_unit, round)
+  return Number.isFinite(cents) ? cents : undefined
+}
+
+const minPrice = ref(centsToDisplay(query.value.min_price))
+const maxPrice = ref(centsToDisplay(query.value.max_price))
+
+watch(
+  () => [currency.active.code, query.value.min_price, query.value.max_price] as const,
+  () => {
+    minPrice.value = centsToDisplay(query.value.min_price)
+    maxPrice.value = centsToDisplay(query.value.max_price)
+  },
+)
 
 function update(changes: LocationQueryRaw, resetPage = true): void {
   const next: LocationQueryRaw = { ...route.query, ...changes }
@@ -75,8 +103,8 @@ watch(
 )
 
 function applyPrice(): void {
-  const min = toCents(minPrice.value)
-  const max = toCents(maxPrice.value)
+  const min = displayToCents(minPrice.value, Math.floor)
+  const max = displayToCents(maxPrice.value, Math.ceil)
   update({ min: min ? String(min) : undefined, max: max ? String(max) : undefined })
 }
 
@@ -102,7 +130,7 @@ async function load(): Promise<void> {
       }
     }
   } catch (err) {
-    toast.error(err, 'Could not load products.')
+    toast.error(err, t('catalog.load_failed'))
   } finally {
     loading.value = false
   }
@@ -132,33 +160,33 @@ function goToPage(page: number): void {
   <div class="container page">
     <div class="page-head">
       <div>
-        <h1>{{ activeCategory?.name ?? (query.search ? `Results for “${query.search}”` : 'All products') }}</h1>
+        <h1>{{ activeCategory?.name ?? (query.search ? $t('catalog.results_for', { term: query.search }) : $t('catalog.all_products')) }}</h1>
         <p class="muted">
-          <template v-if="result">{{ result.meta.total.toLocaleString() }} products</template>
+          <template v-if="result">{{ $tn('catalog.count', result.meta.total) }}</template>
           <template v-else>&nbsp;</template>
         </p>
       </div>
       <div class="row">
-        <button class="btn filters-toggle" type="button" :aria-expanded="filtersOpen" @click="filtersOpen = !filtersOpen">Filters</button>
-        <label class="sr-only" for="sort">Sort by</label>
+        <button class="btn filters-toggle" type="button" :aria-expanded="filtersOpen" @click="filtersOpen = !filtersOpen">{{ $t('catalog.filters') }}</button>
+        <label class="sr-only" for="sort">{{ $t('catalog.sort_by') }}</label>
         <select id="sort" class="select sort" :value="query.sort" @change="update({ sort: ($event.target as HTMLSelectElement).value })">
-          <option v-for="s in SORTS" :key="s.value" :value="s.value">{{ s.label }}</option>
+          <option v-for="s in SORTS" :key="s.value" :value="s.value">{{ $t(s.label) }}</option>
         </select>
       </div>
     </div>
 
     <div class="layout-sidebar">
-      <aside class="filters card" :class="{ open: filtersOpen }" aria-label="Filters">
+      <aside class="filters card" :class="{ open: filtersOpen }" :aria-label="$t('catalog.filters')">
         <div class="card-body stack">
           <div class="field">
-            <label for="catalog-search">Search</label>
-            <input id="catalog-search" v-model="search" class="input" type="search" placeholder="Product name" maxlength="100" />
+            <label for="catalog-search">{{ $t('common.search') }}</label>
+            <input id="catalog-search" v-model="search" class="input" type="search" :placeholder="$t('catalog.search_placeholder')" maxlength="100" />
           </div>
 
           <div class="field">
-            <span class="label">Category</span>
+            <span class="label">{{ $t('catalog.category') }}</span>
             <div class="category-list">
-              <button type="button" class="cat" :class="{ active: !query.category_id }" @click="update({ category: undefined })">All categories</button>
+              <button type="button" class="cat" :class="{ active: !query.category_id }" @click="update({ category: undefined })">{{ $t('catalog.all_categories') }}</button>
               <button
                 v-for="c in categories"
                 :key="c.id"
@@ -168,35 +196,35 @@ function goToPage(page: number): void {
                 @click="update({ category: String(c.id) })"
               >
                 <span>{{ c.name }}</span>
-                <span class="muted count">{{ c.product_count }}</span>
+                <span class="muted count">{{ formatNumber(c.product_count) }}</span>
               </button>
             </div>
           </div>
 
           <form class="field" @submit.prevent="applyPrice">
-            <span class="label">Price (€)</span>
+            <span class="label">{{ $t('catalog.price', { symbol: currency.active.symbol }) }}</span>
             <div class="price-range">
-              <input v-model="minPrice" class="input" type="number" min="0" step="0.01" placeholder="Min" aria-label="Minimum price" />
+              <input v-model="minPrice" class="input" type="number" min="0" :step="currency.active.minor_unit ? 10 ** -currency.active.minor_unit : 1" :placeholder="$t('catalog.min')" :aria-label="$t('catalog.min_label')" />
               <span class="muted">–</span>
-              <input v-model="maxPrice" class="input" type="number" min="0" step="0.01" placeholder="Max" aria-label="Maximum price" />
+              <input v-model="maxPrice" class="input" type="number" min="0" :step="currency.active.minor_unit ? 10 ** -currency.active.minor_unit : 1" :placeholder="$t('catalog.max')" :aria-label="$t('catalog.max_label')" />
             </div>
-            <button class="btn btn-sm" type="submit">Apply price</button>
+            <button class="btn btn-sm" type="submit">{{ $t('catalog.apply_price') }}</button>
           </form>
 
           <label class="checkbox">
             <input type="checkbox" :checked="query.in_stock" @change="update({ in_stock: ($event.target as HTMLInputElement).checked ? '1' : undefined })" />
-            In stock only
+            {{ $t('catalog.in_stock_only') }}
           </label>
 
-          <button v-if="hasFilters" class="btn btn-ghost btn-sm" type="button" @click="clearFilters">Clear all filters</button>
+          <button v-if="hasFilters" class="btn btn-ghost btn-sm" type="button" @click="clearFilters">{{ $t('catalog.clear_all') }}</button>
         </div>
       </aside>
 
       <section aria-live="polite">
         <ProductGridSkeleton v-if="loading && !result" :count="12" />
         <template v-else-if="result">
-          <EmptyState v-if="result.data.length === 0" title="No products found" text="Try another search or remove some filters.">
-            <button class="btn btn-primary" type="button" @click="clearFilters">Clear filters</button>
+          <EmptyState v-if="result.data.length === 0" :title="$t('catalog.none_title')" :text="$t('catalog.none_text')">
+            <button class="btn btn-primary" type="button" @click="clearFilters">{{ $t('catalog.clear') }}</button>
           </EmptyState>
           <div v-else class="product-grid" :class="{ dimmed: loading }">
             <ProductCard v-for="p in result.data" :key="p.id" :product="p" />

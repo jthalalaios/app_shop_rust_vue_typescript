@@ -3,6 +3,8 @@ import { computed, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { ApiError } from '@/api/http'
+import GoogleSignIn from '@/components/GoogleSignIn.vue'
+import { t } from '@/i18n'
 import { safeRedirect } from '@/router'
 import { useAuthStore } from '@/stores/auth'
 import { useToastStore } from '@/stores/toast'
@@ -36,11 +38,11 @@ async function submit(): Promise<void> {
   error.value = ''
   try {
     await auth.register(form.name, form.email, form.password)
-    toast.success('Welcome to Shop! Your account is ready.')
+    toast.success(t('auth.welcome_new'))
     void router.replace(safeRedirect(route.query.redirect))
   } catch (err) {
     if (err instanceof ApiError && err.isValidation) errors.value = err.errors
-    else error.value = err instanceof ApiError ? err.message : 'Network error.'
+    else error.value = err instanceof ApiError ? err.display : t('errors.generic')
   } finally {
     submitting.value = false
   }
@@ -54,37 +56,38 @@ const first = (field: string) => errors.value[field]?.[0]
     <form class="card auth-card" novalidate @submit.prevent="submit">
       <div class="card-body stack">
         <div>
-          <h1>Create account</h1>
-          <p class="muted">It takes less than a minute.</p>
+          <h1>{{ $t('auth.create_account') }}</h1>
+          <p class="muted">{{ $t('auth.create_lead') }}</p>
         </div>
         <p v-if="error" class="alert" role="alert">{{ error }}</p>
         <div class="field">
-          <label for="name">Name</label>
+          <label for="name">{{ $t('common.name') }}</label>
           <input id="name" v-model="form.name" class="input" autocomplete="name" required maxlength="100" :aria-invalid="!!first('name')" />
           <p v-if="first('name')" class="field-error">{{ first('name') }}</p>
         </div>
         <div class="field">
-          <label for="email">Email</label>
+          <label for="email">{{ $t('common.email') }}</label>
           <input id="email" v-model="form.email" class="input" type="email" autocomplete="email" required maxlength="254" :aria-invalid="!!first('email')" />
           <p v-if="first('email')" class="field-error">{{ first('email') }}</p>
         </div>
         <div class="field">
-          <label for="password">Password</label>
+          <label for="password">{{ $t('common.password') }}</label>
           <input id="password" v-model="form.password" class="input" type="password" autocomplete="new-password" required minlength="10" maxlength="128" :aria-invalid="!!first('password')" />
           <div class="meter" :data-score="strength" aria-hidden="true"><span /></div>
           <p v-if="first('password')" class="field-error">{{ first('password') }}</p>
-          <p v-else class="muted hint">At least 10 characters. A passphrase works great.</p>
+          <p v-else class="muted hint">{{ $t('auth.password_hint') }}</p>
         </div>
         <div class="field">
-          <label for="confirm">Confirm password</label>
+          <label for="confirm">{{ $t('auth.confirm_password') }}</label>
           <input id="confirm" v-model="form.confirm" class="input" type="password" autocomplete="new-password" required maxlength="128" :aria-invalid="mismatch" />
-          <p v-if="mismatch" class="field-error">Passwords do not match.</p>
+          <p v-if="mismatch" class="field-error">{{ $t('auth.mismatch') }}</p>
         </div>
         <button class="btn btn-primary btn-lg btn-block" type="submit" :disabled="submitting || mismatch || form.password.length < 10">
-          {{ submitting ? 'Creating account…' : 'Create account' }}
+          {{ submitting ? $t('auth.creating') : $t('auth.create_account') }}
         </button>
+        <GoogleSignIn :redirect="route.query.redirect" />
         <p class="muted center">
-          Already registered? <RouterLink :to="{ name: 'login', query: route.query }">Sign in</RouterLink>
+          {{ $t('auth.already') }} <RouterLink :to="{ name: 'login', query: route.query }">{{ $t('auth.sign_in') }}</RouterLink>
         </p>
       </div>
     </form>
