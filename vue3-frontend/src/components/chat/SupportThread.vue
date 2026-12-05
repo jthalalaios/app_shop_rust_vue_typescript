@@ -7,8 +7,8 @@ import { ApiError } from '@/api/http'
 import { Permission } from '@/auth/permissions'
 import { t } from '@/i18n'
 import { conversationStatusLabel } from '@/i18n/labels'
-import { status as socketStatus, watchConversation } from '@/realtime/socket'
 import { useAuthStore } from '@/stores/auth'
+import { useRealtimeStore } from '@/stores/realtime'
 import { useSupportStore } from '@/stores/support'
 import { useToastStore } from '@/stores/toast'
 import { formatDateTime } from '@/utils/format'
@@ -21,6 +21,7 @@ const MAX_CHARS = 2000
 
 const props = defineProps<{ id: number }>()
 const auth = useAuthStore()
+const realtime = useRealtimeStore()
 const support = useSupportStore()
 const toast = useToastStore()
 
@@ -32,7 +33,7 @@ watch(
   () => props.id,
   async (id) => {
     release?.()
-    release = watchConversation(id)
+    release = realtime.watchConversation(id)
     error.value = ''
     try {
       await support.loadThread(id)
@@ -147,7 +148,7 @@ const send = (body: string) => support.send(props.id, body)
         :max-length="MAX_CHARS"
         :placeholder="$t('support.write')"
         :label="$t('chat.message_label')"
-        :blocked-reason="socketStatus === 'open' ? null : $t('chat.connecting')"
+        :blocked-reason="realtime.isOpen ? null : $t('chat.connecting')"
       />
     </template>
   </section>

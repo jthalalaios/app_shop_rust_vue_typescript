@@ -45,7 +45,10 @@ async function submit(): Promise<void> {
     form.password = ''
     form.confirm = ''
   } catch (err) {
-    if (err instanceof ApiError && err.isValidation) errors.value = err.errors
+    if (err instanceof ApiError && err.isValidation) {
+      errors.value = err.errors
+      error.value = err.unshown(['name', 'email', 'password']) ?? ''
+    }
     else error.value = err instanceof ApiError ? err.display : t('errors.generic')
   } finally {
     submitting.value = false

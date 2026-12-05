@@ -489,3 +489,47 @@ pub struct WebSocketQuery {
 }
 
 impl FormRequest for WebSocketQuery {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The SPA sends the guest's display currency at sign-up: it must be accepted and normalised,
+    /// while any field the API does not know is still refused
+    #[test]
+    fn register_accepts_currency_and_refuses_unknown_fields() {
+        let mut req: RegisterRequest = serde_json::from_str(
+            r#"{"name":" Ada ","email":" Ada@Example.COM ","password":"correct horse battery","currency":" gbp "}"#,
+        )
+        .unwrap();
+        req.prepare();
+        assert!(req.validate().is_ok());
+        assert_eq!(req.currency.as_deref(), Some("GBP"));
+        assert_eq!(req.email, "ada@example.com");
+
+        let without: RegisterRequest =
+            serde_json::from_str(r#"{"name":"Ada","email":"a@b.co","password":"correct horse battery"}"#).unwrap();
+        assert!(without.currency.is_none());
+
+        let unknown = serde_json::from_str::<RegisterRequest>(
+            r#"{"name":"Ada","email":"a@b.co","password":"correct horse battery","role":"admin"}"#,
+        );
+        assert!(unknown.is_err());
+
+        let mut bad: RegisterRequest =
+            serde_json::from_str(r#"{"name":"Ada","email":"a@b.co","password":"correct horse battery","currency":"EURO"}"#)
+                .unwrap();
+        bad.prepare();
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn checkout_expected_rate_must_be_a_positive_decimal() {
+        for ok in ["1.0825", "174.0015", "1", "0.00574"] {
+            assert!(decimal_rate(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "abc", "1.", ".5", "-1.2", "1e3", "1,08"] {
+            assert!(decimal_rate(bad).is_err(), "{bad}");
+        }
+    }
+}

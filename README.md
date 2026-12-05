@@ -80,6 +80,11 @@ nobody is locked out. Users whose saved currency is no longer offered are switch
 docker compose up -d --build api nginx mailpit   # api: migrations + new code; nginx: WebSocket route
 ```
 
+**Update the API before (or together with) the frontend.** The API rejects request fields it does
+not know. A newer SPA in front of an older API therefore fails, e.g. registration answers
+`unknown field currency`. In development the Vite server serves new frontend code at once, so
+rebuild the `api` container after every pull. In Kubernetes, roll out the API first.
+
 ## Configuration
 
 Everything is configured in `.env` (see `.env.example`). The new settings are all optional. The
@@ -103,6 +108,7 @@ Mailpit.
 | `MAIL_BRAND_COLOR` | `#4f46e5` | Accent colour of the email theme. Text colours adapt for contrast. |
 | `EMAIL_VERIFICATION_TTL_MINUTES` | `1440` | How long a verification link works (15 to 10080). |
 | `MAIL_MAILER` | `smtp` | `log` writes emails to the API log instead (development only). |
+| `MAIL_FALLBACK_HOST`, `MAIL_FALLBACK_PORT` | `mailpit`, `1025` (Compose) | If the email provider fails (wrong Gmail App Password, provider down), the email goes to Mailpit instead, so it shows up at <http://localhost:8025>. Set the host empty to turn it off. Development only: the API refuses to start with it in production. |
 
 ### Google sign-in setup
 
@@ -130,6 +136,9 @@ and link Google from *My account*.
    ```
 
 3. Run `docker compose up -d api`. The API log shows `SMTP server reachable` when the login works.
+   Until it does, every email is delivered to Mailpit (<http://localhost:8025>) instead, and the
+   log says `email provider failed; delivered to the development mail catcher instead` with
+   Gmail's reason.
 
 Port 587 with STARTTLS is the default (`MAIL_PORT=465` + `MAIL_ENCRYPTION=tls` also works). A free
 Gmail account sends to about 500 recipients a day.
@@ -144,7 +153,7 @@ Gmail account sends to about 500 recipients a day.
   hovering an option shows its live rate; *My account* shows it under the selector. The choice is remembered in the browser and, when signed in, on
   the account. A guest's choice carries over when they register.
   - Prices are converted with exactly the same rounding the server uses, and amounts use each
-    currency's own decimals (`$959.08`, `¥154,164`).
+    currency's own decimals, amount first and symbol after (`959.08 $`, `154,164 JP¥`, `739,09 £` in Greek).
   - The cart, product and checkout pages show the rate behind the prices both ways, with its
     time: `1 EUR = 1.0825 USD (1 USD = 0.9238 EUR)`. Rates get 4 decimals from 1 upwards and more
     below 1 (`1 JPY = 0.005747 EUR`).
@@ -190,6 +199,8 @@ rust-api/        REST API: routes, middleware, controllers, requests, policies, 
   src/services/  business logic, incl. exchange_rates.rs (hourly job, retries, Redis cache)
 vue3-frontend/   Vue 3 SPA: storefront + role-aware back office
   src/i18n/      UI translations (en.ts is the source, el.ts is type-checked against it)
+  src/stores/    Pinia stores, the app's state: auth, cart, currency, preferences (theme,
+                 language, account sync), realtime (live connection), chat, support, toast
   src/realtime/  WebSocket client (tickets, reconnect, request/ack)
 configuration/   dev nginx gateway (/api, /api/v1/ws WebSocket, / Vite)
 deploy/docker/   production images (distroless API ~52 MB, unprivileged nginx frontend)

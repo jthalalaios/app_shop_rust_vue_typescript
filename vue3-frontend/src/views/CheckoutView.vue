@@ -80,7 +80,8 @@ async function placeOrder(): Promise<void> {
       errors.value = err.errors
       // The currency was withdrawn meanwhile (stale rate): show current prices
       if (err.errors.currency) void currency.refresh()
-      toast.push(err.message || t('errors.check_fields'), 'error', 6000)
+      const shown = ['items', 'items.', 'currency', 'notes', 'shipping_address', 'shipping_city', 'shipping_name', 'shipping_postal_code']
+      toast.push(err.unshown(shown) ?? (err.message || t('errors.check_fields')), 'error', 6000)
     } else {
       // Stock sold meanwhile (409), busy database (503: already retried server side), ...
       toast.error(err, t('checkout.failed'))

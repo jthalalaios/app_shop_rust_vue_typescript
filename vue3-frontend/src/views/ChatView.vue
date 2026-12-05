@@ -9,9 +9,9 @@ import MessageList from '@/components/chat/MessageList.vue'
 import MuteDialog from '@/components/chat/MuteDialog.vue'
 import type { ChatLine } from '@/components/chat/types'
 import { t } from '@/i18n'
-import { status } from '@/realtime/socket'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
+import { useRealtimeStore } from '@/stores/realtime'
 import { useToastStore } from '@/stores/toast'
 import { formatDateTime } from '@/utils/format'
 
@@ -19,6 +19,7 @@ const MAX_CHARS = 500
 
 const auth = useAuthStore()
 const chat = useChatStore()
+const realtime = useRealtimeStore()
 const toast = useToastStore()
 const muteTarget = ref<{ id: number; name: string } | null>(null)
 
@@ -50,7 +51,7 @@ function canMute(userId: number, role: Role | null): boolean {
 }
 
 const blockedReason = computed(() => {
-  if (status.value !== 'open') return t('chat.connecting')
+  if (!realtime.isOpen) return t('chat.connecting')
   if (chat.muted) return t('chat.mute')
   if (chat.cooldownLeft > 0) return t('chat.cooldown', { seconds: chat.cooldownLeft })
   return null
@@ -78,8 +79,8 @@ async function loadOlder(): Promise<void> {
         <h1>{{ $t('chat.title') }}</h1>
         <p class="muted">{{ $t('chat.lead') }}</p>
       </div>
-      <span class="badge" :class="status === 'open' ? 'badge-success' : 'badge-warning'" role="status">
-        {{ status === 'open' ? $t('chat.live') : status === 'reconnecting' ? $t('chat.offline') : $t('chat.connecting') }}
+      <span class="badge" :class="realtime.isOpen ? 'badge-success' : 'badge-warning'" role="status">
+        {{ realtime.isOpen ? $t('chat.live') : realtime.status === 'reconnecting' ? $t('chat.offline') : $t('chat.connecting') }}
       </span>
     </div>
 

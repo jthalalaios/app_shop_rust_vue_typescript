@@ -224,6 +224,16 @@ registration: the email waits and goes out when the server answers. Bodies are d
 email is delivered or abandoned, because they contain the link. At startup the API logs whether
 the SMTP server is reachable and accepts the login.
 
+**Fallback to Mailpit (development).** With `MAIL_FALLBACK_HOST` set (Compose sets `mailpit`),
+an email the provider does not take is delivered to that catcher at once, whatever the reason:
+a wrong Gmail App Password, a network error, a rejected recipient. It shows up at
+<http://localhost:8025>. The row counts as sent, and its `last_error` keeps the provider's
+answer (`delivered to the fallback mailpit:1025; provider error: [535] …`). The API logs a
+warning with the same details. A message that cannot even be built (an invalid address) is not
+sent to the fallback. If the catcher is down too, the email retries on the normal schedule. The
+API refuses to start with a fallback when `APP_ENV=production`, where it would divert customers'
+emails to a place they never see.
+
 **Templates** (`rust-api/src/services/mail/template.rs`): a responsive, table-based layout that
 renders the same in Gmail, Outlook and Apple Mail, plus a plain-text part. The theme comes from
 `APP_NAME` and `MAIL_BRAND_COLOR`. The text colour on the accent is chosen for WCAG contrast, and

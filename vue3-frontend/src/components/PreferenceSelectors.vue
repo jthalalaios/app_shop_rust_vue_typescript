@@ -3,18 +3,20 @@
 // account (see main.ts). Only currencies the API offers right now are listed.
 import { computed, useId } from 'vue'
 
-import { isLocale, LOCALE_LABELS, LOCALES, locale, setLocale } from '@/i18n'
+import { isLocale, LOCALE_LABELS, LOCALES } from '@/i18n'
 import { currencyName } from '@/i18n/labels'
 import { useCurrencyStore } from '@/stores/currency'
+import { usePreferencesStore } from '@/stores/preferences'
 
 const currency = useCurrencyStore()
+const preferences = usePreferencesStore()
 // The header renders this twice (mobile and desktop): ids must differ per instance
 const uid = useId()
 
 const selectedLocale = computed({
-  get: () => locale.value,
+  get: () => preferences.locale,
   set: (value: string) => {
-    if (isLocale(value)) setLocale(value)
+    if (isLocale(value)) preferences.locale = value
   },
 })
 

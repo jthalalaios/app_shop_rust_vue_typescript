@@ -57,6 +57,11 @@ x-api-env: &api-env
   MAIL_FROM_NAME: ${MAIL_FROM_NAME:-}
   MAIL_BRAND_COLOR: ${MAIL_BRAND_COLOR:-#4f46e5}
   EMAIL_VERIFICATION_TTL_MINUTES: ${EMAIL_VERIFICATION_TTL_MINUTES:-1440}
+  # If the provider above fails (e.g. a wrong Gmail App Password), the email is delivered to
+  # Mailpit instead (http://localhost:8025). Set MAIL_FALLBACK_HOST= (empty) to turn it off;
+  # it must be off with APP_ENV=production.
+  MAIL_FALLBACK_HOST: ${MAIL_FALLBACK_HOST-mailpit}
+  MAIL_FALLBACK_PORT: ${MAIL_FALLBACK_PORT:-1025}
 
 services:
   api:

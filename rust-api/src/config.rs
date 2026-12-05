@@ -79,10 +79,20 @@ pub enum MailTransport {
     Log,
 }
 
+/// Development safety net: a local mail catcher (Mailpit) that receives an email whenever the
+/// primary SMTP server fails (wrong Gmail App Password, provider down, ...). Plain SMTP, no login.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FallbackSmtp {
+    pub host: String,
+    pub port: u16,
+}
+
 /// Outgoing email (Laravel's `MAIL_*` settings)
 #[derive(Clone)]
 pub struct MailConfig {
     pub transport: MailTransport,
+    /// `MAIL_FALLBACK_HOST`: never in production, where it would hide customers' emails
+    pub fallback: Option<FallbackSmtp>,
     pub from_address: String,
     pub from_name: String,
     /// Accent colour of the email theme, `#rrggbb`
@@ -163,6 +173,9 @@ impl std::fmt::Debug for MailConfig {
                 .field("encryption", &smtp.encryption)
                 .field("authenticated", &smtp.credentials.is_some()),
         };
+        if let Some(fallback) = &self.fallback {
+            d.field("fallback", &format_args!("{}:{}", fallback.host, fallback.port));
+        }
         d.field("from", &self.from_address).finish_non_exhaustive()
     }
 }
@@ -297,7 +310,37 @@ fn mail_config(app_env: AppEnv, app_name: &str, app_url: &str) -> Result<MailCon
         bail!("EMAIL_VERIFICATION_TTL_MINUTES must be between 15 and 10080");
     }
 
-    Ok(MailConfig { transport, from_address, from_name, brand_color, verification_ttl: Duration::from_secs(ttl_minutes * 60) })
+    let fallback = fallback_smtp(app_env, &transport, var("MAIL_FALLBACK_HOST"), parsed("MAIL_FALLBACK_PORT", 1025)?)?;
+
+    Ok(MailConfig {
+        transport,
+        fallback,
+        from_address,
+        from_name,
+        brand_color,
+        verification_ttl: Duration::from_secs(ttl_minutes * 60),
+    })
+}
+
+/// The catcher that takes over when the primary SMTP server fails (development and staging)
+fn fallback_smtp(app_env: AppEnv, transport: &MailTransport, host: Option<String>, port: u16) -> Result<Option<FallbackSmtp>> {
+    let Some(host) = host else { return Ok(None) };
+    if app_env.is_production() {
+        bail!(
+            "MAIL_FALLBACK_HOST is for development only: in production it would divert customers' emails \
+             to a catcher they never see (leave it empty)"
+        );
+    }
+    if host.contains(['/', ' ', '@']) || host.contains("://") {
+        bail!("MAIL_FALLBACK_HOST must be a host name, like mailpit or localhost");
+    }
+    Ok(match transport {
+        // Emails are only logged: there is no SMTP delivery to fall back from
+        MailTransport::Log => None,
+        // Already sending to the catcher itself
+        MailTransport::Smtp(primary) if primary.host.eq_ignore_ascii_case(&host) && primary.port == port => None,
+        MailTransport::Smtp(_) => Some(FallbackSmtp { host, port }),
+    })
 }
 
 impl Config {
@@ -484,5 +527,47 @@ impl Config {
 
     pub fn is_secure(&self) -> bool {
         self.app_url.starts_with("https://")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gmail() -> MailTransport {
+        MailTransport::Smtp(SmtpConfig {
+            host: "smtp.gmail.com".into(),
+            port: 587,
+            encryption: MailEncryption::StartTls,
+            credentials: Some(("you@gmail.com".into(), "app-password".into())),
+            timeout: Duration::from_secs(15),
+        })
+    }
+
+    #[test]
+    fn mail_fallback_rules() {
+        let mailpit = || Some("mailpit".to_owned());
+        // Development: Gmail with Mailpit behind it
+        assert_eq!(
+            fallback_smtp(AppEnv::Development, &gmail(), mailpit(), 1025).unwrap(),
+            Some(FallbackSmtp { host: "mailpit".into(), port: 1025 })
+        );
+        // Not configured
+        assert_eq!(fallback_smtp(AppEnv::Development, &gmail(), None, 1025).unwrap(), None);
+        // Production refuses it: customers' emails would end up in a catcher
+        assert!(fallback_smtp(AppEnv::Production, &gmail(), mailpit(), 1025).is_err());
+        assert_eq!(fallback_smtp(AppEnv::Production, &gmail(), None, 1025).unwrap(), None);
+        // Nothing to fall back from: emails are only logged, or already go to the catcher
+        assert_eq!(fallback_smtp(AppEnv::Development, &MailTransport::Log, mailpit(), 1025).unwrap(), None);
+        let catcher = MailTransport::Smtp(SmtpConfig {
+            host: "Mailpit".into(),
+            port: 1025,
+            encryption: MailEncryption::None,
+            credentials: None,
+            timeout: Duration::from_secs(15),
+        });
+        assert_eq!(fallback_smtp(AppEnv::Development, &catcher, mailpit(), 1025).unwrap(), None);
+        // A URL is not a host
+        assert!(fallback_smtp(AppEnv::Development, &gmail(), Some("http://localhost:8025".into()), 1025).is_err());
     }
 }

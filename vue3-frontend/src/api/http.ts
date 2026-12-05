@@ -28,6 +28,19 @@ export class ApiError extends Error {
     return this.errors[name]?.[0]
   }
 
+  /**
+   * Messages for the fields a form does not render (`shown`; an entry ending in "." matches a
+   * prefix, e.g. "items."), joined for one banner or toast. A 422 about anything else (the
+   * request body itself, a field added by a newer API) is never silently dropped.
+   */
+  unshown(shown: readonly string[]): string | null {
+    const isShown = (field: string) => shown.some((s) => (s.endsWith('.') ? field.startsWith(s) : field === s))
+    const messages = Object.entries(this.errors)
+      .filter(([field]) => !isShown(field))
+      .flatMap(([, list]) => list)
+    return messages.length ? [...new Set(messages)].join(' ') : null
+  }
+
   get isValidation(): boolean {
     return this.status === 422
   }

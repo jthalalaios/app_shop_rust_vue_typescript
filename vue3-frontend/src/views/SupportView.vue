@@ -59,8 +59,11 @@ async function start(): Promise<void> {
     form.message = ''
     select(thread.id)
   } catch (err) {
-    if (err instanceof ApiError && err.isValidation) errors.value = err.errors
-    else toast.error(err)
+    if (err instanceof ApiError && err.isValidation) {
+      errors.value = err.errors
+      const other = err.unshown(['order_id', 'message'])
+      if (other) toast.push(other, 'error', 6000)
+    } else toast.error(err)
   } finally {
     starting.value = false
   }

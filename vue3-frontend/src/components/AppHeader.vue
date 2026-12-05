@@ -4,12 +4,12 @@ import { useRoute, useRouter } from 'vue-router'
 
 import { BACK_OFFICE, Permission } from '@/auth/permissions'
 import PreferenceSelectors from '@/components/PreferenceSelectors.vue'
-import { useTheme } from '@/composables/useTheme'
 import { t } from '@/i18n'
 import { roleLabel } from '@/i18n/labels'
-import { status as socketStatus } from '@/realtime/socket'
 import { useAuthStore } from '@/stores/auth'
 import { useCartStore } from '@/stores/cart'
+import { usePreferencesStore } from '@/stores/preferences'
+import { useRealtimeStore } from '@/stores/realtime'
 import { useSupportStore } from '@/stores/support'
 import { useToastStore } from '@/stores/toast'
 
@@ -19,7 +19,8 @@ const toast = useToastStore()
 const support = useSupportStore()
 const route = useRoute()
 const router = useRouter()
-const { toggle, isDark } = useTheme()
+const preferences = usePreferencesStore()
+const realtime = useRealtimeStore()
 
 const search = ref('')
 const menuOpen = ref(false)
@@ -66,8 +67,8 @@ async function signOut(): Promise<void> {
           {{ $t('nav.chat') }}
           <span
             class="live-dot"
-            :class="socketStatus"
-            :title="socketStatus === 'open' ? $t('chat.live') : socketStatus === 'idle' ? '' : $t('chat.connecting')"
+            :class="realtime.status"
+            :title="realtime.status === 'open' ? $t('chat.live') : realtime.status === 'idle' ? '' : $t('chat.connecting')"
             aria-hidden="true"
           ></span>
         </RouterLink>
@@ -90,8 +91,8 @@ async function signOut(): Promise<void> {
 
       <div class="actions">
         <PreferenceSelectors class="hide-sm" />
-        <button class="icon-btn" type="button" :aria-label="isDark() ? $t('nav.theme_light') : $t('nav.theme_dark')" @click="toggle">
-          <svg v-if="isDark()" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 7a5 5 0 1 1 0 10 5 5 0 0 1 0-10m0-5 2 3h-4zm0 20-2-3h4zM2 12l3-2v4zm20 0-3 2v-4zM4.9 4.9l3.5.7-2.8 2.8zm14.2 14.2-3.5-.7 2.8-2.8zM4.9 19.1l.7-3.5 2.8 2.8zM19.1 4.9l-.7 3.5-2.8-2.8z" /></svg>
+        <button class="icon-btn" type="button" :aria-label="preferences.isDark ? $t('nav.theme_light') : $t('nav.theme_dark')" @click="preferences.toggleTheme()">
+          <svg v-if="preferences.isDark" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 7a5 5 0 1 1 0 10 5 5 0 0 1 0-10m0-5 2 3h-4zm0 20-2-3h4zM2 12l3-2v4zm20 0-3 2v-4zM4.9 4.9l3.5.7-2.8 2.8zm14.2 14.2-3.5-.7 2.8-2.8zM4.9 19.1l.7-3.5 2.8 2.8zM19.1 4.9l-.7 3.5-2.8-2.8z" /></svg>
           <svg v-else viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12.1 22c-5.6 0-10.1-4.5-10.1-10.1 0-4.6 3-8.5 7.3-9.7a.8.8 0 0 1 1 1A8 8 0 0 0 20.8 13.7a.8.8 0 0 1 1 1c-1.2 4.3-5.1 7.3-9.7 7.3" /></svg>
         </button>
 

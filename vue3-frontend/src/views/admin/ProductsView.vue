@@ -116,7 +116,11 @@ async function save(): Promise<void> {
     editorOpen.value = false
     await load()
   } catch (err) {
-    if (err instanceof ApiError && err.isValidation) errors.value = err.errors
+    if (err instanceof ApiError && err.isValidation) {
+      errors.value = err.errors
+      const other = err.unshown(['body', 'category_id', 'description', 'image_url', 'name', 'price_cents', 'stock'])
+      if (other) toast.push(other, 'error', 6000)
+    }
     else if (err instanceof ApiError && err.code === 'products.stale' && editing.value) await reloadStale(editing.value.id)
     else toast.error(err)
   } finally {

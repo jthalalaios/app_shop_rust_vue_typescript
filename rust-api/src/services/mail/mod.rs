@@ -11,6 +11,10 @@
 //!   an email is delivered or abandoned, because they can contain verification links.
 //! * Transports: `smtp` (Gmail or any provider, STARTTLS/TLS via rustls) and `log`
 //!   (development: the email is written to the log, like Laravel's log mailer).
+//! * Fallback (development only, `MAIL_FALLBACK_HOST`): when the SMTP provider fails for any
+//!   reason, the same message goes to a local catcher (Mailpit) at once. The email is marked
+//!   sent, and `last_error` keeps the provider's error, so a broken Gmail setup never blocks
+//!   sign-ups while developing.
 
 pub mod template;
 
@@ -59,8 +63,26 @@ enum Transport {
     Log,
 }
 
+/// The development catcher behind the primary SMTP server
+struct Fallback {
+    smtp: AsyncSmtpTransport<Tokio1Executor>,
+    /// `mailpit:1025`, for logs and the outbox row
+    label: String,
+}
+
+/// Where an email went
+enum Delivery {
+    Primary,
+    /// The provider failed with `primary_error`; the catcher took the email
+    Fallback {
+        label: String,
+        primary_error: String,
+    },
+}
+
 struct Inner {
     transport: Transport,
+    fallback: Option<Fallback>,
     from: Mailbox,
     /// Right-hand side of generated Message-IDs (the app's host)
     domain: String,
@@ -110,12 +132,22 @@ impl Mail {
                 Transport::Smtp(builder.build())
             }
         };
+        let fallback = mail.fallback.as_ref().map(|f| Fallback {
+            // Plain SMTP without login: a local catcher (config refuses this in production)
+            smtp: AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&f.host)
+                .port(f.port)
+                .timeout(Some(Duration::from_secs(10)))
+                .hello_name(ClientId::Domain(domain.trim_matches(['[', ']']).to_owned()))
+                .pool_config(PoolConfig::new().max_size(CONCURRENCY as u32).idle_timeout(Duration::from_secs(60)))
+                .build(),
+            label: format!("{}:{}", f.host, f.port),
+        });
         let from = Mailbox::new(
             Some(mail.from_name.clone()),
             mail.from_address.parse().with_context(|| format!("MAIL_FROM_ADDRESS {:?} is invalid", mail.from_address))?,
         );
         let theme = Theme::new(&config.app_name, &config.app_url, &mail.brand_color);
-        Ok(Self { inner: Arc::new(Inner { transport, from, domain, theme, wake: Notify::new() }) })
+        Ok(Self { inner: Arc::new(Inner { transport, fallback, from, domain, theme, wake: Notify::new() }) })
     }
 
     pub fn theme(&self) -> &Theme {
@@ -141,8 +173,36 @@ impl Mail {
             .map_err(|e| Failure::permanent(format!("cannot build the message: {e}")))
     }
 
-    async fn send(&self, row: &Claimed) -> Result<(), Failure> {
+    /// Sends through the provider; if that fails and a fallback is configured, to the catcher.
+    /// A message that cannot even be built (invalid recipient) is not the provider's fault and
+    /// never reaches the fallback.
+    async fn send(&self, row: &Claimed) -> Result<Delivery, Failure> {
         let message = self.message(row)?;
+        let primary = match self.send_primary(row, message.clone()).await {
+            Ok(()) => return Ok(Delivery::Primary),
+            Err(failure) => failure,
+        };
+        let Some(fallback) = &self.inner.fallback else { return Err(primary) };
+        match fallback.smtp.send(message).await {
+            Ok(_) => {
+                tracing::warn!(
+                    id = row.id,
+                    kind = %row.kind,
+                    fallback = %fallback.label,
+                    primary_error = %primary.message,
+                    "email provider failed; delivered to the development mail catcher instead"
+                );
+                Ok(Delivery::Fallback { label: fallback.label.clone(), primary_error: primary.message })
+            }
+            // Both down: retry later, keeping the provider's verdict on permanence
+            Err(e) => Err(Failure {
+                permanent: primary.permanent,
+                message: format!("{}; fallback {}: {e}", primary.message, fallback.label),
+            }),
+        }
+    }
+
+    async fn send_primary(&self, row: &Claimed, message: Message) -> Result<(), Failure> {
         match &self.inner.transport {
             Transport::Log => {
                 tracing::info!(
@@ -182,7 +242,16 @@ impl Mail {
             match smtp.test_connection().await {
                 Ok(true) => tracing::info!("SMTP server reachable"),
                 Ok(false) => tracing::warn!("SMTP server did not answer the connection check"),
+                Err(e) if mail.inner.fallback.is_some() => {
+                    tracing::warn!(error = %e, "SMTP connection check failed; emails go to the fallback catcher meanwhile")
+                }
                 Err(e) => tracing::warn!(error = %e, "SMTP connection check failed; emails stay queued until it works"),
+            }
+            if let Some(fallback) = &mail.inner.fallback {
+                match fallback.smtp.test_connection().await {
+                    Ok(true) => tracing::info!(fallback = %fallback.label, "fallback mail catcher reachable"),
+                    _ => tracing::warn!(fallback = %fallback.label, "fallback mail catcher unreachable"),
+                }
             }
         });
     }
@@ -262,13 +331,23 @@ fn truncate(message: &str) -> String {
 async fn deliver(db: &PgPool, mail: &Mail, row: Claimed) {
     let outcome = mail.send(&row).await;
     let result = match &outcome {
-        Ok(()) => {
-            tracing::info!(id = row.id, kind = %row.kind, attempts = row.attempts, "email sent");
+        Ok(delivery) => {
+            // Sent; after a fallback, the row remembers that the provider did not take it
+            let note = match delivery {
+                Delivery::Primary => {
+                    tracing::info!(id = row.id, kind = %row.kind, attempts = row.attempts, "email sent");
+                    None
+                }
+                Delivery::Fallback { label, primary_error } => {
+                    Some(truncate(&format!("delivered to the fallback {label}; provider error: {primary_error}")))
+                }
+            };
             sqlx::query(
-                "UPDATE outbound_emails SET sent_at = now(), body_html = NULL, body_text = NULL, last_error = NULL
+                "UPDATE outbound_emails SET sent_at = now(), body_html = NULL, body_text = NULL, last_error = $2
                   WHERE id = $1 AND sent_at IS NULL AND failed_at IS NULL",
             )
             .bind(row.id)
+            .bind(note)
             .execute(db)
             .await
         }

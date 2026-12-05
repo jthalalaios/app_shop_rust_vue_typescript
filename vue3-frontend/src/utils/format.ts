@@ -6,8 +6,19 @@ import { formatDate, formatDateTime, formatTime, intlTag } from '@/i18n'
 export { formatDate, formatDateTime, formatTime }
 
 const moneyFormats = new Map<string, Intl.NumberFormat>()
+/**
+ * Currencies written with their bare symbol in every language: the US dollar is "$", not the
+ * British-English "US$". Other dollars keep their prefix (A$, CA$, HK$) so they stay distinct.
+ */
+const NARROW_SYMBOL = new Set(['USD'])
+/** Between the amount and its symbol: a no-break space, so "739.09 £" never wraps apart */
+const NBSP = '\u00a0'
 
-/** An integer amount of minor units (cents, or yen for JPY) in a currency, for the current locale */
+/**
+ * An integer amount of minor units (cents, or yen for JPY) in a currency, for the current locale,
+ * always written amount first, then the symbol: "739.09 £", "1,234.50 $", "154,164 JP¥" in English,
+ * "739,09 £" in Greek. The number keeps the locale's digits, grouping, decimal mark and sign.
+ */
 export function formatMinor(amount: number, currency: string, minorUnit: number): string {
   const key = `${intlTag.value}|${currency}|${minorUnit}`
   let format = moneyFormats.get(key)
@@ -16,17 +27,25 @@ export function formatMinor(amount: number, currency: string, minorUnit: number)
       format = new Intl.NumberFormat(intlTag.value, {
         style: 'currency',
         currency,
+        currencyDisplay: NARROW_SYMBOL.has(currency) ? 'narrowSymbol' : 'symbol',
         minimumFractionDigits: minorUnit,
         maximumFractionDigits: minorUnit,
       })
     } catch {
       // A code this runtime does not know: plain number followed by the code
       const plain = new Intl.NumberFormat(intlTag.value, { minimumFractionDigits: minorUnit, maximumFractionDigits: minorUnit })
-      return `${plain.format(amount / 10 ** minorUnit)} ${currency}`
+      return `${plain.format(amount / 10 ** minorUnit)}${NBSP}${currency}`
     }
     moneyFormats.set(key, format)
   }
-  return format.format(amount / 10 ** minorUnit)
+  let symbol = ''
+  let number = ''
+  for (const part of format.formatToParts(amount / 10 ** minorUnit)) {
+    if (part.type === 'currency') symbol = part.value
+    // The spacing Intl puts around a leading or trailing symbol is replaced by our own
+    else if (part.type !== 'literal' || !/^\s+$/u.test(part.value)) number += part.value
+  }
+  return symbol ? `${number}${NBSP}${symbol}` : number
 }
 
 /** Base-currency cents (the catalog's stored prices) without conversion */

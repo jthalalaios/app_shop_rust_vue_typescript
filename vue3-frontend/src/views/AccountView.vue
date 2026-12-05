@@ -6,16 +6,18 @@ import { authApi } from '@/api'
 import { ApiError } from '@/api/http'
 import type { Profile } from '@/api/types'
 import { permissionKey } from '@/auth/permissions'
-import { isLocale, LOCALE_LABELS, LOCALES, locale, setLocale, t, tMaybe } from '@/i18n'
+import { isLocale, LOCALE_LABELS, LOCALES, t, tMaybe } from '@/i18n'
 import { currencyName, roleLabel } from '@/i18n/labels'
 import { useAuthStore } from '@/stores/auth'
 import { useCurrencyStore } from '@/stores/currency'
+import { usePreferencesStore } from '@/stores/preferences'
 import { useToastStore } from '@/stores/toast'
 import { formatDate, formatDateTime } from '@/utils/format'
 
 const auth = useAuthStore()
 const toast = useToastStore()
 const currency = useCurrencyStore()
+const preferences = usePreferencesStore()
 const route = useRoute()
 const router = useRouter()
 
@@ -32,9 +34,9 @@ const googleEnabled = computed(() => currency.meta?.google_login === true)
 
 // Preferences apply instantly; main.ts saves them on the account
 const selectedLocale = computed({
-  get: () => locale.value,
+  get: () => preferences.locale,
   set: (value: string) => {
-    if (isLocale(value)) setLocale(value)
+    if (isLocale(value)) preferences.locale = value
   },
 })
 const selectedCurrency = computed({
@@ -73,8 +75,11 @@ async function changePassword(): Promise<void> {
     toast.success(t('account.password_changed'))
     void loadProfile()
   } catch (err) {
-    if (err instanceof ApiError && err.isValidation) errors.value = err.errors
-    else toast.error(err)
+    if (err instanceof ApiError && err.isValidation) {
+      errors.value = err.errors
+      const other = err.unshown(['current_password', 'password', 'confirm'])
+      if (other) toast.push(other, 'error', 6000)
+    } else toast.error(err)
   } finally {
     saving.value = false
   }
