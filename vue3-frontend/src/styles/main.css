@@ -601,3 +601,32 @@ img {
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.01em;
 }
+
+/* Sign-in, registration and Google callback pages (shared, so global: the layout must not
+   depend on which page's code happened to load first) */
+.auth-page {
+  display: grid;
+  place-items: center;
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 420px;
+  box-shadow: var(--shadow-lg);
+}
+
+.auth-card .card-body {
+  padding: 32px;
+}
+
+.auth-card h1 {
+  margin-bottom: 4px;
+}
+
+.auth-card p {
+  margin: 0;
+}
+
+.center {
+  text-align: center;
+}

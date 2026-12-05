@@ -26,6 +26,8 @@ pub struct UserResource {
     pub avatar_url: Option<String>,
     /// False for accounts created with Google that never set a password
     pub has_password: bool,
+    /// When the owner confirmed the address; `None`: not verified yet (cannot sign in)
+    pub email_verified_at: Option<DateTime<Utc>>,
     pub last_login_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -45,6 +47,7 @@ impl From<User> for UserResource {
             currency: u.currency,
             avatar_url: u.avatar_url,
             has_password: u.password_hash.is_some(),
+            email_verified_at: u.email_verified_at,
             last_login_at: u.last_login_at,
             created_at: u.created_at,
             updated_at: u.updated_at,
@@ -82,6 +85,26 @@ pub struct TokenResource {
     pub token_type: &'static str,
     pub expires_at: DateTime<Utc>,
     pub user: UserResource,
+}
+
+/// Registration accepted: the account exists but must be verified before signing in
+#[derive(Debug, Serialize)]
+pub struct RegisteredResource {
+    pub message: String,
+    pub email: String,
+    pub verification_required: bool,
+    /// Seconds before another verification email may be requested
+    pub resend_cooldown: u64,
+}
+
+/// A localised confirmation (verification sent / email verified)
+#[derive(Debug, Serialize)]
+pub struct NoticeResource {
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resend_cooldown: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]

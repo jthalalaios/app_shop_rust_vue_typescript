@@ -72,6 +72,8 @@ const router = createRouter({
     { path: '/auth/callback', name: 'auth-callback', component: () => import('@/views/AuthCallbackView.vue'), meta: { title: 'titles.auth_callback' } },
     { path: '/login', name: 'login', component: () => import('@/views/LoginView.vue'), meta: { title: 'titles.login', guestOnly: true } },
     { path: '/register', name: 'register', component: () => import('@/views/RegisterView.vue'), meta: { title: 'titles.register', guestOnly: true } },
+    // Target of the emailed verification link (works signed in or out)
+    { path: '/verify-email', name: 'verify-email', component: () => import('@/views/VerifyEmailView.vue'), meta: { title: 'titles.verify_email' } },
     {
       path: '/admin',
       component: () => import('@/views/admin/AdminLayout.vue'),

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 
 import { adminApi } from '@/api'
 import { ApiError } from '@/api/http'
@@ -13,10 +13,12 @@ import { useLatest } from '@/composables/useLatest'
 import { formatNumber, t } from '@/i18n'
 import { useCurrencyStore } from '@/stores/currency'
 import { useToastStore } from '@/stores/toast'
-import { centsToInput, toCents } from '@/utils/format'
+import { minorToInput, toMinor } from '@/utils/format'
 
 const toast = useToastStore()
 const currency = useCurrencyStore()
+/** Prices are stored in base-currency minor units: the input allows exactly that many decimals */
+const priceStep = computed(() => (currency.base.minor_unit > 0 ? (10 ** -currency.base.minor_unit).toFixed(currency.base.minor_unit) : '1'))
 const latest = useLatest()
 
 const categories = ref<Category[]>([])
@@ -76,7 +78,7 @@ function openEditor(product: Product | null): void {
     category_id: product?.category_id ?? categories.value[0]?.id ?? 0,
     name: product?.name ?? '',
     description: product?.description ?? '',
-    price: product ? centsToInput(product.price_cents) : '',
+    price: product ? minorToInput(product.price_cents, currency.base.minor_unit) : '',
     stock: product?.stock ?? 0,
     image_url: product?.image_url ?? '',
     is_active: product?.is_active ?? true,
@@ -85,7 +87,7 @@ function openEditor(product: Product | null): void {
 }
 
 async function save(): Promise<void> {
-  const price = toCents(form.price)
+  const price = toMinor(form.price, currency.base.minor_unit)
   if (price === undefined) {
     errors.value = { price_cents: [t('admin.products.invalid_price')] }
     return
@@ -235,7 +237,7 @@ const first = (field: string) => errors.value[field]?.[0]
         </div>
         <div class="field">
           <label for="p-price">{{ $t('admin.products.price_label', { currency: currency.baseCode }) }}</label>
-          <input id="p-price" v-model="form.price" class="input" type="number" min="0" step="0.01" required :aria-invalid="!!first('price_cents')" />
+          <input id="p-price" v-model="form.price" class="input" type="number" min="0" :step="priceStep" required :aria-invalid="!!first('price_cents')" />
           <p v-if="first('price_cents')" class="field-error">{{ first('price_cents') }}</p>
         </div>
         <div class="field">

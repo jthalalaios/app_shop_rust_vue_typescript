@@ -38,6 +38,8 @@ export interface EventMap {
   'session.revoked': { all: boolean; token_ids: number[]; except: number | null }
   'session.changed': Record<string, never>
   'system.resync': Record<string, never>
+  /** The hourly job (or an administrator) changed rates or offered currencies */
+  'currencies.updated': Record<string, never>
 }
 export type EventType = keyof EventMap
 

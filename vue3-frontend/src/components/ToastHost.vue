@@ -51,6 +51,10 @@ const toast = useToastStore()
   border-left-color: var(--danger);
 }
 
+.toast.warning {
+  border-left-color: var(--warning);
+}
+
 .toast span {
   flex: 1;
 }

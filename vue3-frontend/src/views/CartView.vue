@@ -3,6 +3,7 @@ import { Permission } from '@/auth/permissions'
 import EmptyState from '@/components/EmptyState.vue'
 import ProductImage from '@/components/ProductImage.vue'
 import QuantityStepper from '@/components/QuantityStepper.vue'
+import RateNote from '@/components/RateNote.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useCartStore } from '@/stores/cart'
 import { useCurrencyStore } from '@/stores/currency'
@@ -52,9 +53,7 @@ const auth = useAuthStore()
           <div class="summary-row summary-total">
             <span>{{ $t('cart.subtotal') }}</span><span class="price">{{ currency.formatLines(cart.lines) }}</span>
           </div>
-          <p v-if="currency.isConverted" class="muted small">
-            {{ $t('money.converted_note', { currency: currency.active.code, base: currency.base.code }) }}
-          </p>
+          <RateNote />
           <p class="muted small">{{ $t('cart.confirm_note') }}</p>
           <RouterLink v-if="!auth.isAuthenticated" :to="{ name: 'login', query: { redirect: '/checkout' } }" class="btn btn-primary btn-lg btn-block">
             {{ $t('cart.sign_in_to_checkout') }}

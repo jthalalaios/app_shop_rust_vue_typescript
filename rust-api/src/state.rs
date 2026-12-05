@@ -6,7 +6,7 @@ use sqlx::PgPool;
 
 use crate::{
     config::Config,
-    services::{cache::Cache, passwords::Passwords, rate_limiter::RateLimiter, realtime::hub::Hub},
+    services::{cache::Cache, mail::Mail, passwords::Passwords, rate_limiter::RateLimiter, realtime::hub::Hub},
 };
 
 #[derive(Clone)]
@@ -20,4 +20,6 @@ pub struct AppState {
     pub hub: Hub,
     /// Outbound HTTPS (Google, exchange rates): pooled, with timeouts, no redirects
     pub http: reqwest::Client,
+    /// Email theme and the outbox worker's wake-up signal
+    pub mail: Mail,
 }

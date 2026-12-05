@@ -97,7 +97,8 @@ pub async fn store(
         notes: req.notes,
     };
 
-    let placed = orders::place(&state, user.id, &lines, &shipping, req.currency.as_deref()).await;
+    let pricing = orders::Pricing { currency: req.currency.as_deref(), expected_rate: req.expected_rate.as_deref() };
+    let placed = orders::place(&state, user.id, &lines, &shipping, pricing).await;
     let mut conn = state.cache.conn();
     let (order_id, product_ids) = match placed {
         Ok(v) => v,

@@ -1,23 +1,26 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 
 import { ApiError } from '@/api/http'
+import type { RegisterResponse } from '@/api/types'
 import GoogleSignIn from '@/components/GoogleSignIn.vue'
+import VerificationNotice from '@/components/VerificationNotice.vue'
 import { t } from '@/i18n'
-import { safeRedirect } from '@/router'
 import { useAuthStore } from '@/stores/auth'
+import { useCurrencyStore } from '@/stores/currency'
 import { useToastStore } from '@/stores/toast'
 
 const auth = useAuthStore()
 const toast = useToastStore()
 const route = useRoute()
-const router = useRouter()
 
 const form = reactive({ name: '', email: '', password: '', confirm: '' })
 const errors = ref<Record<string, string[]>>({})
 const error = ref('')
 const submitting = ref(false)
+/** Set once the account exists: the page turns into "check your inbox" */
+const registered = ref<RegisterResponse | null>(null)
 
 const mismatch = computed(() => form.confirm.length > 0 && form.password !== form.confirm)
 const strength = computed(() => {
@@ -37,9 +40,10 @@ async function submit(): Promise<void> {
   errors.value = {}
   error.value = ''
   try {
-    await auth.register(form.name, form.email, form.password)
-    toast.success(t('auth.welcome_new'))
-    void router.replace(safeRedirect(route.query.redirect))
+    registered.value = await auth.register(form.name, form.email, form.password, useCurrencyStore().active.code)
+    toast.success(registered.value.message)
+    form.password = ''
+    form.confirm = ''
   } catch (err) {
     if (err instanceof ApiError && err.isValidation) errors.value = err.errors
     else error.value = err instanceof ApiError ? err.display : t('errors.generic')
@@ -53,7 +57,15 @@ const first = (field: string) => errors.value[field]?.[0]
 
 <template>
   <div class="container page auth-page">
-    <form class="card auth-card" novalidate @submit.prevent="submit">
+    <div v-if="registered" class="card auth-card">
+      <div class="card-body stack">
+        <VerificationNotice variant="registered" :email="registered.email" :cooldown="registered.resend_cooldown" />
+        <RouterLink class="btn btn-primary btn-lg btn-block" :to="{ name: 'login', query: { ...route.query, email: registered.email } }">
+          {{ $t('auth.verify.back_to_login') }}
+        </RouterLink>
+      </div>
+    </div>
+    <form v-else class="card auth-card" novalidate @submit.prevent="submit">
       <div class="card-body stack">
         <div>
           <h1>{{ $t('auth.create_account') }}</h1>

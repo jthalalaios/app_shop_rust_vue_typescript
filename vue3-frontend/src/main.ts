@@ -56,8 +56,8 @@ function savePreference(changes: { locale?: typeof locale.value; currency?: stri
       synced.locale = user.locale
       synced.currency = user.currency
     })
-    // Not worth interrupting anyone: the choice still applies on this device
-    .catch((err) => console.warn('preference not saved', err))
+    // The choice still applies on this device; say why the account did not take it
+    .catch((err) => toast.error(err, t('account.preference_not_saved')))
 }
 
 watch(locale, (value) => {
@@ -72,6 +72,11 @@ watch(
     if (code !== synced.currency) savePreference({ currency: code })
   },
 )
+
+// New exchange rates are pushed by the server: reload them at once, so displayed prices
+// follow the rate checkout will charge (guests reload on the store's 10-minute timer)
+socket.on('currencies.updated', () => void currency.refresh())
+socket.on('system.resync', () => void currency.refresh())
 
 // One live connection while signed in
 chat.bind()

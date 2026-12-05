@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use sqlx::{FromRow, PgPool, Postgres, QueryBuilder};
+use sqlx::{FromRow, PgExecutor, PgPool, Postgres, QueryBuilder};
 
 use crate::{
     policies::Role,
@@ -18,6 +18,8 @@ pub struct User {
     pub locale: String,
     pub currency: String,
     pub avatar_url: Option<String>,
+    /// `None` until the owner confirms the address (password registrations)
+    pub email_verified_at: Option<DateTime<Utc>>,
     pub last_login_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -27,7 +29,7 @@ pub struct User {
 macro_rules! user_columns {
     () => {
         "id, name, email, password_hash, role, is_active, locale, currency::text AS currency, avatar_url,
-    last_login_at, created_at, updated_at"
+    email_verified_at, last_login_at, created_at, updated_at"
     };
 }
 pub(crate) use user_columns;
@@ -47,17 +49,19 @@ impl User {
         sqlx::query_as(concat!("SELECT ", user_columns!(), " FROM users WHERE email = $1")).bind(email).fetch_optional(db).await
     }
 
-    /// `None` when the email is already taken (unique index; race free)
-    pub async fn create(
-        db: &PgPool,
+    /// A password account, unverified until its owner follows the emailed link.
+    /// `None` when the email is already taken (unique index; race free).
+    pub async fn create<'c>(
+        db: impl PgExecutor<'c>,
         name: &str,
         email: &str,
         password_hash: &str,
         role: Role,
         locale: Locale,
+        currency: &str,
     ) -> sqlx::Result<Option<User>> {
         sqlx::query_as(concat!(
-            "INSERT INTO users (name, email, password_hash, role, locale) VALUES ($1, $2, $3, $4, $5)
+            "INSERT INTO users (name, email, password_hash, role, locale, currency) VALUES ($1, $2, $3, $4, $5, $6)
              ON CONFLICT (email) DO NOTHING
              RETURNING ",
             user_columns!()
@@ -67,6 +71,7 @@ impl User {
         .bind(password_hash)
         .bind(role.as_str())
         .bind(locale.as_str())
+        .bind(currency)
         .fetch_optional(db)
         .await
     }

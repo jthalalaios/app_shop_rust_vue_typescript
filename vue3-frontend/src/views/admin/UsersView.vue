@@ -120,7 +120,10 @@ async function update(user: User, changes: { role?: Role; is_active?: boolean })
           <tr v-for="u in result?.data" :key="u.id">
             <td>
               <strong>{{ u.name }}</strong> <span v-if="isSelf(u)" class="badge badge-primary">{{ $t('common.you') }}</span>
-              <div class="muted small">{{ u.email }}</div>
+              <div class="muted small">
+                {{ u.email }}
+                <span v-if="!u.email_verified_at" class="badge badge-warning">{{ $t('admin.users.unverified') }}</span>
+              </div>
             </td>
             <td>
               <select

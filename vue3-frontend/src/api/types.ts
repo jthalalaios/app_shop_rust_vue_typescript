@@ -56,6 +56,8 @@ export interface User {
   avatar_url: string | null
   /** False for accounts created with Google that never set a password */
   has_password: boolean
+  /** Null until the owner follows the emailed link (cannot sign in with a password before) */
+  email_verified_at: string | null
   last_login_at: string | null
   created_at: string
   updated_at: string
@@ -70,6 +72,22 @@ export interface TokenResponse {
   token_type: 'Bearer'
   expires_at: string
   user: User
+}
+
+/** Registration accepted: the account must be verified before signing in */
+export interface RegisterResponse {
+  message: string
+  email: string
+  verification_required: boolean
+  /** Seconds before another verification email may be requested */
+  resend_cooldown: number
+}
+
+/** A localised confirmation from the API (email verified, verification link sent) */
+export interface NoticeResponse {
+  message: string
+  email?: string
+  resend_cooldown?: number
 }
 
 export interface Category {
@@ -165,6 +183,8 @@ export interface CreateOrderInput {
   shipping_postal_code: string
   notes: string | null
   currency?: string
+  /** The rate the customer was shown; the API refuses (409 currency.rate_changed) if it moved since */
+  expected_rate?: string
 }
 
 export interface DashboardStats {
@@ -205,8 +225,23 @@ export interface Currency {
   available: boolean
 }
 
+/** State of the hourly exchange-rate job (GET /admin/currencies/sync) */
+export interface SyncStatus {
+  enabled: boolean
+  refresh_interval_minutes: number
+  /** Waits after the 1st, 2nd, ... consecutive failure; the last one repeats */
+  retry_delays_seconds: number[]
+  next_attempt_at: string
+  consecutive_failures: number
+  last_attempt_at: string | null
+  last_success_at: string | null
+  last_error: string | null
+}
+
 export interface RefreshReport {
   applied: number
+  /** Currencies whose new rate moved implausibly far and was not applied */
+  held_back: string[]
   provider_updated_at: string | null
 }
 

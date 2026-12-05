@@ -12,7 +12,7 @@ import { orderStatusLabel } from '@/i18n/labels'
 import { useAuthStore } from '@/stores/auth'
 import { useCurrencyStore } from '@/stores/currency'
 import { useToastStore } from '@/stores/toast'
-import { formatDateTime, formatOrderAmount } from '@/utils/format'
+import { formatDateTime, formatOrderAmount, formatRate } from '@/utils/format'
 
 const props = defineProps<{ id: number }>()
 const auth = useAuthStore()
@@ -122,7 +122,7 @@ async function cancel(): Promise<void> {
               $t('order.charged_in', {
                 currency: order.currency,
                 base: currency.baseCode,
-                rate: order.exchange_rate,
+                rate: formatRate(order.exchange_rate),
                 amount: currency.formatBase(order.total_cents),
               })
             }}

@@ -9,7 +9,7 @@ import { computed, ref } from 'vue'
 
 import { authApi } from '@/api'
 import { ApiError, configureHttp } from '@/api/http'
-import type { Me, TokenResponse, User } from '@/api/types'
+import type { Me, RegisterResponse, TokenResponse, User } from '@/api/types'
 import type { Permission } from '@/auth/permissions'
 
 const STORAGE_KEY = 'shop.auth.token'
@@ -119,8 +119,9 @@ export const useAuthStore = defineStore('auth', () => {
     startSession(await authApi.login(email, password), remember)
   }
 
-  async function register(name: string, email: string, password: string): Promise<void> {
-    startSession(await authApi.register(name, email, password), false)
+  /** Creates the account; no session until the emailed link has been followed */
+  function register(name: string, email: string, password: string, currency?: string): Promise<RegisterResponse> {
+    return authApi.register(name, email, password, currency)
   }
 
   /** Completes a Google sign-in: the one-time code from the callback becomes a session */

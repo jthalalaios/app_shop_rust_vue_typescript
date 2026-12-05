@@ -15,10 +15,21 @@ with a Laravel-style structure, and the storefront and back office are a **Vue 3
   the UI.
 - **English and Greek**: a language switcher translates the whole UI, and the API answers in the
   same language, error messages included.
-- **Multi-currency**: prices are stored in EUR and shown and charged in the customer's currency.
-  Exchange rates come from [exchangerate-api.com](https://www.exchangerate-api.com) and are locked
-  into each order.
+- **Multi-currency**: prices are stored in EUR (the base) and shown and charged in any of the
+  world's ten most traded currencies: EUR, USD, JPY, GBP, CNY, AUD, CAD, CHF, HKD and SGD. Each
+  currency keeps its own decimals (2 for most, 0 for JPY), and the rate in use is shown next to
+  converted prices. Rates come from [exchangerate-api.com](https://www.exchangerate-api.com)
+  against EUR, are locked into each order, and a circuit breaker holds back any implausible rate
+  jump.
+- **Hourly exchange-rate job**: fetches the rates every hour (configurable), updates the database and the Redis
+  cache, and re-prices open pages over WebSocket. A failed fetch is retried after 1 minute,
+  1 hour, 2 hours and 1 day, and the previous rates stay in use meanwhile. If the rate changes
+  between showing a total and placing the order, the order is refused and the customer confirms
+  the new total. Nobody is charged at a rate they did not see.
 - **Google sign-in** (OAuth 2.0 with PKCE), plus linking Google to an existing account.
+- **Email verification**: new accounts confirm their address through a themed, bilingual email
+  (light and dark mode) before they can sign in. Delivery uses Gmail SMTP or any provider, through
+  a retrying outbox. Unverified sign-ins get a translated notification with a resend button.
 - **Live chat over WebSockets**: a community chat (one message every 10 s, mute/unmute
   moderation) and order support, where a customer opens a conversation about an order and an
   operator accepts it from a live queue with notifications.
@@ -37,7 +48,8 @@ with a Laravel-style structure, and the storefront and back office are a **Vue 3
 | Frontend | Vue 3 · TypeScript · Vite · Pinia · Vue Router |
 | Realtime | WebSockets (axum) · Redis pub/sub between API replicas |
 | Data | PostgreSQL (source of truth) · Redis (cache, tokens, rate limits, chat cooldowns, realtime bus) |
-| Integrations | Google OAuth 2.0 (sign-in) · exchangerate-api.com (currency rates) |
+| Integrations | Google OAuth 2.0 (sign-in) · exchangerate-api.com (currency rates) · SMTP via Gmail or any provider (lettre, rustls) |
+| Dev tools | Mailpit (catches every email locally, web UI on :8025) |
 | Deploy | Docker Compose (dev) · Kubernetes with Gateway API, HPA and NetworkPolicies (prod) |
 
 ## Quick start
@@ -47,27 +59,32 @@ cp .env.example .env            # set DB_PASSWORD, REDIS_PASSWORD, SEED_DEMO_PAS
                                 # optional: EXCHANGE_RATE_API_KEY, GOOGLE_CLIENT_ID/SECRET
 docker compose up -d --build    # migrates and seeds demo data
 # open http://localhost:8080
+# open http://localhost:8025      # Mailpit: verification emails of new registrations
 ```
 
 Demo accounts: `admin@shop.test`, `operator@shop.test` and `user@shop.test`. The password is
-`SEED_DEMO_PASSWORD` from `.env`.
+`SEED_DEMO_PASSWORD` from `.env`. They are verified already. A new registration has to click the
+link in its email first. In development, that email lands in Mailpit, not a real inbox.
 
 Load 100k test users: `docker compose run --rm seed users:bulk-seed 100000`
 
 ### Upgrading an existing install
 
-The new features come with four database migrations (OAuth identities and user preferences,
-currencies and exchange rates, global chat, support conversations). They run automatically when
-the API starts:
+The new features come with seven database migrations: OAuth identities and user preferences,
+currencies and exchange rates, global chat, support conversations, email verification with the
+email outbox, the curated list of ten currencies, and the state of the exchange-rate job. They
+run automatically when the API starts. Accounts that already exist are marked verified, so
+nobody is locked out. Users whose saved currency is no longer offered are switched to EUR:
 
 ```bash
-docker compose up -d --build api nginx   # api: migrations + new code; nginx: WebSocket route
+docker compose up -d --build api nginx mailpit   # api: migrations + new code; nginx: WebSocket route
 ```
 
 ## Configuration
 
 Everything is configured in `.env` (see `.env.example`). The new settings are all optional. The
-app runs without them, with only EUR and without the Google button.
+app runs without them, with only EUR, without the Google button, and with every email caught by
+Mailpit.
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -76,9 +93,16 @@ app runs without them, with only EUR and without the Google button.
 | `GOOGLE_REDIRECT_URI` | `<APP_URL>/api/v1/auth/google/callback` | Only if your redirect URI differs. |
 | `EXCHANGE_RATE_API_KEY` | empty | Key from [exchangerate-api.com](https://www.exchangerate-api.com). Empty: only EUR is offered. |
 | `EXCHANGE_RATE_API_URL` | `https://v6.exchangerate-api.com/v6` | Provider endpoint (https only, the key travels in it). |
-| `EXCHANGE_RATE_REFRESH_MINUTES` | `720` | How often rates are refreshed (30 to 10080). |
-| `EXCHANGE_RATE_MAX_AGE_HOURS` | `48` | A currency whose rate is older than this is hidden until the next refresh. |
+| `EXCHANGE_RATE_REFRESH_MINUTES` | `60` | How often the rate job fetches rates (15 to 10080). Hourly uses 720 of the free plan's 1,500 requests a month. A failed fetch is retried after 1 minute, 1 hour, 2 hours and 1 day (then daily); the previous rates stay in use meanwhile. |
+| `EXCHANGE_RATE_MAX_AGE_HOURS` | `48` | A currency whose rate is older than this is hidden until the next refresh. Must be longer than the interval plus the whole retry ladder (about 28 hours with the defaults); startup refuses otherwise. |
 | `CHAT_COOLDOWN_SECONDS` | `10` | Minimum time between two messages of the same user in the community chat. |
+| `MAIL_HOST` | `mailpit` | SMTP server. Gmail: `smtp.gmail.com`. Required in production. |
+| `MAIL_USERNAME`, `MAIL_PASSWORD` | empty | SMTP login. Gmail: the address and a Google App Password. Set both, or neither. |
+| `MAIL_PORT`, `MAIL_ENCRYPTION` | `587`, `starttls` (`1025`, `none` for Mailpit) | `starttls`, `tls` (port 465) or `none`. `none` is only allowed in development. |
+| `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME` | `MAIL_USERNAME`, `APP_NAME` | Sender. With Gmail, the account or a verified alias. |
+| `MAIL_BRAND_COLOR` | `#4f46e5` | Accent colour of the email theme. Text colours adapt for contrast. |
+| `EMAIL_VERIFICATION_TTL_MINUTES` | `1440` | How long a verification link works (15 to 10080). |
+| `MAIL_MAILER` | `smtp` | `log` writes emails to the API log instead (development only). |
 
 ### Google sign-in setup
 
@@ -88,19 +112,48 @@ app runs without them, with only EUR and without the Google button.
    production, use `<APP_URL>/api/v1/auth/google/callback`.
 3. Put the client ID and secret into `.env`, then run `docker compose up -d api`.
 
-A Google login whose email already belongs to a password account is refused rather than merged,
-which protects against account takeover. Those users sign in with their password and link Google
-from *My account*.
+A Google login whose email already belongs to a verified password account is refused rather
+than merged, which protects against account takeover. Those users sign in with their password
+and link Google from *My account*.
+
+### Gmail setup (sending real emails)
+
+1. Turn on 2-Step Verification for the Google account, then create an App Password at
+   <https://myaccount.google.com/apppasswords>.
+2. Add to `.env`:
+
+   ```env
+   MAIL_HOST=smtp.gmail.com
+   MAIL_USERNAME=you@gmail.com
+   MAIL_PASSWORD=abcd efgh ijkl mnop
+   MAIL_FROM_ADDRESS=you@gmail.com
+   ```
+
+3. Run `docker compose up -d api`. The API log shows `SMTP server reachable` when the login works.
+
+Port 587 with STARTTLS is the default (`MAIL_PORT=465` + `MAIL_ENCRYPTION=tls` also works). A free
+Gmail account sends to about 500 recipients a day.
 
 ## Languages, currencies and live chat at a glance
 
 - **Language**: the EN / ΕΛ selector in the header. The choice is remembered in the browser and,
   when signed in, on the account. The API reads `Accept-Language` and returns every message,
   including errors, in English or Greek.
-- **Currency**: the currency selector in the header and at checkout. Prices are converted with
-  exactly the same rounding the server uses, so the displayed price is the charged price. Each
-  order stores its currency, rate and amounts. The back office (*Currencies*) lets admins turn
-  currencies on or off and refresh rates.
+- **Currency**: the currency selector in the header, on *My account* and at checkout. It lists
+  the ten currencies in order of importance, with names in the selected language. In the header,
+  hovering an option shows its live rate; *My account* shows it under the selector. The choice is remembered in the browser and, when signed in, on
+  the account. A guest's choice carries over when they register.
+  - Prices are converted with exactly the same rounding the server uses, and amounts use each
+    currency's own decimals (`$959.08`, `¥154,164`).
+  - The cart, product and checkout pages show the rate behind the prices both ways, with its
+    time: `1 EUR = 1.0825 USD (1 USD = 0.9238 EUR)`. Rates get 4 decimals from 1 upwards and more
+    below 1 (`1 JPY = 0.005747 EUR`).
+  - Checkout sends the rate it displayed. If the hourly job changed it meanwhile, the API answers
+    409 `currency.rate_changed`. The page then loads the new rates and asks the customer to
+    confirm the new total.
+  - Each order stores its currency, rate and amounts.
+  - The back office (*Currencies*) lets admins turn currencies on or off and refresh rates. It
+    also shows the job's state: last success, next run, failures in a row and the last error.
 - **Community chat** (`/chat`): every signed-in user can post one message every
   `CHAT_COOLDOWN_SECONDS`. Moderators mute people from a message and unmute them in *Chat
   moderation*.
@@ -113,15 +166,17 @@ from *My account*.
 |---|---|---|---|
 | user | post | open conversations about own orders | choose display / payment currency |
 | operator | post, mute / unmute customers | queue, accept, answer, close | choose |
-| admin | post, mute / unmute everyone except admins | queue, accept, answer, close any | choose, enable / disable, refresh rates |
+| admin | post, mute / unmute everyone except admins | queue, accept, answer, close any | choose, enable / disable, refresh rates, see the rate job's state |
 
 ## Testing
 
 ```bash
-python3 scripts/smoke_test.py          # REST API end-to-end checks against :8080
+python3 scripts/smoke_test.py          # REST API end-to-end checks against :8080, incl. the
+                                       # email verification flow (reads Mailpit on :8025)
 node scripts/realtime_test.mjs         # WebSockets, chat cooldown and moderation, support
                                        # queue races, checkout locking, currencies, i18n (Node 22+)
-cd rust-api && cargo test              # API unit tests (incl. en/el catalog parity)
+cd rust-api && cargo test              # API unit tests (en/el catalog parity, email templates,
+                                       # rate retry schedule, rate comparison)
 cd vue3-frontend && npm run build      # type check (translations included) + production bundle
 ```
 
@@ -130,7 +185,9 @@ cd vue3-frontend && npm run build      # type check (translations included) + pr
 ```
 rust-api/        REST API: routes, middleware, controllers, requests, policies, models, services
   lang/          API messages in English and Greek (en.json, el.json)
-  migrations/    SQL migrations (users, catalog, orders, OAuth, currencies, chat, support)
+  migrations/    SQL migrations (users, catalog, orders, OAuth, currencies, chat, support,
+                 email verification + outbox, exchange-rate job state)
+  src/services/  business logic, incl. exchange_rates.rs (hourly job, retries, Redis cache)
 vue3-frontend/   Vue 3 SPA: storefront + role-aware back office
   src/i18n/      UI translations (en.ts is the source, el.ts is type-checked against it)
   src/realtime/  WebSocket client (tickets, reconnect, request/ack)
@@ -143,8 +200,8 @@ scripts/         end-to-end tests: smoke_test.py (REST), realtime_test.mjs (WebS
 ## Documentation
 
 - [docs/GUIDE.md](docs/GUIDE.md): API endpoints, roles and permissions, security, languages,
-  multi-currency, Google sign-in, the WebSocket protocol, locking and error handling, and
-  development
+  multi-currency and the exchange-rate job, Google sign-in, email verification and delivery, the WebSocket protocol,
+  locking and error handling, and development
 - [deploy/k8s/README.md](deploy/k8s/README.md): Kubernetes architecture, deployment and capacity
 
 > Payments are not integrated: orders start as `pending` and staff confirm them.

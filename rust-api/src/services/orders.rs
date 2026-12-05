@@ -25,6 +25,28 @@ use crate::{
     },
 };
 
+/// The checkout currency and the rate the customer was shown
+#[derive(Debug, Clone, Copy)]
+pub struct Pricing<'a> {
+    /// `None`: the base currency
+    pub currency: Option<&'a str>,
+    pub expected_rate: Option<&'a str>,
+}
+
+/// Canonical form of a decimal string ("1.08250" and "01.0825" -> "1.0825", "2.0" -> "2")
+fn canonical_decimal(raw: &str) -> String {
+    let (int, frac) = raw.trim().split_once('.').unwrap_or((raw.trim(), ""));
+    let int = int.trim_start_matches('0');
+    let frac = frac.trim_end_matches('0');
+    let int = if int.is_empty() { "0" } else { int };
+    if frac.is_empty() { int.to_owned() } else { format!("{int}.{frac}") }
+}
+
+/// Whether two decimal strings denote the same number
+fn same_decimal(a: &str, b: &str) -> bool {
+    canonical_decimal(a) == canonical_decimal(b)
+}
+
 pub struct Shipping {
     pub name: String,
     pub address: String,
@@ -61,7 +83,7 @@ pub async fn place(
     user_id: i64,
     lines: &[Line],
     shipping: &Shipping,
-    currency: Option<&str>,
+    pricing: Pricing<'_>,
 ) -> AppResult<(i64, Vec<i64>)> {
     // Merge duplicate products (quantities add up); BTreeMap also sorts by id = lock order
     let mut merged: BTreeMap<i64, (usize, i32)> = BTreeMap::new();
@@ -69,7 +91,7 @@ pub async fn place(
         let entry = merged.entry(line.product_id).or_insert((line.index, 0));
         entry.1 = entry.1.saturating_add(line.quantity);
     }
-    db::retry("orders.place", || place_once(state, user_id, &merged, shipping, currency)).await
+    db::retry("orders.place", || place_once(state, user_id, &merged, shipping, pricing)).await
 }
 
 async fn place_once(
@@ -77,25 +99,33 @@ async fn place_once(
     user_id: i64,
     merged: &BTreeMap<i64, (usize, i32)>,
     shipping: &Shipping,
-    currency: Option<&str>,
+    pricing: Pricing<'_>,
 ) -> AppResult<(i64, Vec<i64>)> {
     let ids: Vec<i64> = merged.keys().copied().collect();
     let mut tx = db::begin(&state.db).await?;
 
-    let rate = Currency::checkout_rate(&mut tx, currency, state.config.exchange_rates.max_age)
+    let rate = Currency::checkout_rate(&mut tx, pricing.currency, state.config.exchange_rates.max_age)
         .await?
         .ok_or_else(|| AppError::field("currency", "currency.unavailable"))?;
+    // The hourly job may have moved the rate since the customer looked at the prices
+    if let Some(expected) = pricing.expected_rate
+        && !same_decimal(expected, &rate.rate)
+    {
+        return Err(AppError::Conflict(Msg::new("currency.rate_changed").arg("code", &rate.code)));
+    }
 
     // round() on NUMERIC rounds half away from zero, the usual rule for money.
-    // price_cents is 1/100 of the base unit; the target minor unit is 10^-minor_unit.
+    // price_cents is in the base currency's minor unit (10^-base_minor_unit); the target is
+    // the checkout currency's minor unit (10^-minor_unit): 2 for USD, 0 for JPY, 3 for KWD.
     let locked: Vec<LockedProduct> = sqlx::query_as(
         "SELECT id, name, price_cents, stock, is_active,
-                round(price_cents::numeric * $2::numeric * power(10::numeric, $3::int - 2))::bigint AS currency_price_minor
+                round(price_cents::numeric * $2::numeric * power(10::numeric, $3::int - $4::int))::bigint AS currency_price_minor
          FROM products WHERE id = ANY($1) ORDER BY id FOR UPDATE",
     )
     .bind(&ids)
     .bind(&rate.rate)
     .bind(i32::from(rate.minor_unit))
+    .bind(i32::from(rate.base_minor_unit))
     .fetch_all(&mut *tx)
     .await?;
     let by_id: BTreeMap<i64, &LockedProduct> = locked.iter().map(|p| (p.id, p)).collect();
@@ -255,4 +285,20 @@ async fn transition_once(state: &AppState, order_id: i64, next: OrderStatus, act
         .await?;
     tx.commit().await?;
     Ok(restored)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decimals_compare_by_value() {
+        assert!(same_decimal("1.0825", "1.0825"));
+        assert!(same_decimal("1.08250", "1.0825"));
+        assert!(same_decimal("01.0825", "1.0825"));
+        assert!(same_decimal("174", "174.000"));
+        assert!(same_decimal("0.8342", ".8342"));
+        assert!(!same_decimal("1.0825", "1.0826"));
+        assert!(!same_decimal("17.4", "174"));
+    }
 }

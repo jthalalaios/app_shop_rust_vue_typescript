@@ -7,7 +7,7 @@ import { ApiError } from '@/api/http'
 import type { Profile } from '@/api/types'
 import { permissionKey } from '@/auth/permissions'
 import { isLocale, LOCALE_LABELS, LOCALES, locale, setLocale, t, tMaybe } from '@/i18n'
-import { roleLabel } from '@/i18n/labels'
+import { currencyName, roleLabel } from '@/i18n/labels'
 import { useAuthStore } from '@/stores/auth'
 import { useCurrencyStore } from '@/stores/currency'
 import { useToastStore } from '@/stores/toast'
@@ -167,8 +167,11 @@ const first = (field: string) => errors.value[field]?.[0]
               <div class="field">
                 <label for="account-currency">{{ $t('nav.currency') }}</label>
                 <select id="account-currency" v-model="selectedCurrency" class="select">
-                  <option v-for="c in currencies" :key="c.code" :value="c.code">{{ c.code }} · {{ c.name }}</option>
+                  <option v-for="c in currencies" :key="c.code" :value="c.code">{{ c.symbol }} {{ c.code }} · {{ currencyName(c.code, c.name) }}</option>
                 </select>
+                <p v-if="currency.isConverted" class="muted small">
+                  {{ $t('money.rate_title', { rate: currency.rateText(), inverse: currency.inverseRateText() }) }}
+                </p>
               </div>
             </div>
           </div>

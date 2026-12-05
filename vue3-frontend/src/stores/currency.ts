@@ -7,7 +7,7 @@ import { computed, ref } from 'vue'
 
 import { metaApi } from '@/api'
 import type { Currency, Meta } from '@/api/types'
-import { convertCents, formatMinor } from '@/utils/format'
+import { convertCents, formatMinor, formatRate } from '@/utils/format'
 
 const STORAGE_KEY = 'shop.currency'
 const REFRESH_MS = 10 * 60_000
@@ -70,7 +70,10 @@ export const useCurrencyStore = defineStore('currency', () => {
     return loading
   }
 
-  /** Refetches now (after an admin change, or a currency refused at checkout) */
+  /**
+   * Refetches now: after an admin change, a rate refused at checkout, or the server's
+   * `currencies.updated` push (the hourly job applied new rates)
+   */
   async function refresh(): Promise<void> {
     try {
       await fetchAll()
@@ -92,7 +95,19 @@ export const useCurrencyStore = defineStore('currency', () => {
   function convert(cents: number): number {
     const currency = active.value
     if (currency.is_base || !currency.rate) return cents
-    return convertCents(cents, currency.rate, currency.minor_unit)
+    return convertCents(cents, currency.rate, currency.minor_unit, base.value.minor_unit)
+  }
+
+  /** "1 EUR = 1.0825 USD" for a currency (the active one by default) */
+  function rateText(currency: Currency = active.value): string {
+    return `1 ${base.value.code} = ${formatRate(currency.rate ?? '1')} ${currency.code}`
+  }
+
+  /** "1 USD = 0.9238 EUR": the same rate seen from the other side (display only) */
+  function inverseRateText(currency: Currency = active.value): string {
+    const rate = Number(currency.rate)
+    if (!Number.isFinite(rate) || rate <= 0) return ''
+    return `1 ${currency.code} = ${formatRate(1 / rate)} ${base.value.code}`
   }
 
   /** Formats base-currency cents in the active currency */
@@ -116,5 +131,22 @@ export const useCurrencyStore = defineStore('currency', () => {
     return formatMinor(cents, base.value.code, base.value.minor_unit)
   }
 
-  return { meta, currencies, selectedCode, base, baseCode, active, isConverted, load, refresh, select, convert, format, formatLines, formatBase }
+  return {
+    meta,
+    currencies,
+    selectedCode,
+    base,
+    baseCode,
+    active,
+    isConverted,
+    load,
+    refresh,
+    select,
+    convert,
+    format,
+    formatLines,
+    formatBase,
+    rateText,
+    inverseRateText,
+  }
 })

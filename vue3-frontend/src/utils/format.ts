@@ -41,18 +41,19 @@ function parseDecimal(value: string): [bigint, number] | null {
 }
 
 /**
- * Converts base-currency cents to minor units of a currency, exactly as the API does at
- * checkout (`round(cents * rate * 10^(minor_unit - 2))`, half away from zero), so the price a
- * customer sees is the price they are charged. BigInt: no floating point anywhere.
+ * Converts base-currency minor units (catalog prices) to minor units of a currency, exactly as
+ * the API does at checkout (`round(amount * rate * 10^(minor_unit - base_minor_unit))`, half
+ * away from zero), so the price a customer sees is the price they are charged. Decimals come
+ * from each currency's ISO 4217 minor unit (USD 2, JPY 0, KWD 3). BigInt: no floating point.
  */
-export function convertCents(cents: number, rate: string, minorUnit: number): number {
+export function convertCents(cents: number, rate: string, minorUnit: number, baseMinorUnit = 2): number {
   const parsed = parseDecimal(rate)
   if (!parsed || !Number.isSafeInteger(cents)) return Number.NaN
   const [mantissa, scale] = parsed
   const negative = cents < 0
   let numerator = BigInt(Math.abs(cents)) * mantissa
   let denominator = 10n ** BigInt(scale)
-  const shift = minorUnit - 2
+  const shift = minorUnit - baseMinorUnit
   if (shift > 0) numerator *= 10n ** BigInt(shift)
   else if (shift < 0) denominator *= 10n ** BigInt(-shift)
   const rounded = (2n * numerator + denominator) / (2n * denominator)
@@ -63,10 +64,54 @@ export function convertCents(cents: number, rate: string, minorUnit: number): nu
  * The other way, for filters only (approximate): minor units of a currency -> base cents.
  * `round` picks the direction (floor for a minimum, ceil for a maximum keeps bounds inclusive).
  */
-export function toBaseCents(minor: number, rate: string, minorUnit: number, round: (n: number) => number = Math.round): number {
+export function toBaseCents(
+  minor: number,
+  rate: string,
+  minorUnit: number,
+  round: (n: number) => number = Math.round,
+  baseMinorUnit = 2,
+): number {
   const r = Number(rate)
   if (!Number.isFinite(r) || r <= 0) return Number.NaN
-  return round((minor * 10 ** (2 - minorUnit)) / r)
+  return round((minor * 10 ** (baseMinorUnit - minorUnit)) / r)
+}
+
+/**
+ * Decimals worth showing for an exchange rate: 4 for rates of 1 and more (1.0825, 174.0015),
+ * 4 significant digits below 1 (0.8342, 0.006125), never more than 8
+ */
+export function rateDecimals(rate: number): number {
+  if (!Number.isFinite(rate) || rate <= 0) return 4
+  if (rate >= 1) return 4
+  return Math.min(8, 3 - Math.floor(Math.log10(rate)))
+}
+
+const rateFormats = new Map<string, Intl.NumberFormat>()
+
+/** An exchange rate in the current locale ("1.0825", "1,0825" in Greek), trailing zeros dropped */
+export function formatRate(rate: string | number): string {
+  const value = typeof rate === 'number' ? rate : Number(rate)
+  if (!Number.isFinite(value) || value <= 0) return String(rate)
+  const decimals = rateDecimals(value)
+  const key = `${intlTag.value}|${decimals}`
+  let format = rateFormats.get(key)
+  if (!format) {
+    format = new Intl.NumberFormat(intlTag.value, { minimumFractionDigits: 0, maximumFractionDigits: decimals })
+    rateFormats.set(key, format)
+  }
+  return format.format(value)
+}
+
+/** A duration in the current locale, in its largest whole unit: "1 minute", "2 hours", "1 day" */
+export function formatDuration(seconds: number): string {
+  const [value, unit] =
+    seconds % 86400 === 0 ? [seconds / 86400, 'day'] : seconds % 3600 === 0 ? [seconds / 3600, 'hour'] : seconds % 60 === 0 ? [seconds / 60, 'minute'] : [seconds, 'second']
+  return new Intl.NumberFormat(intlTag.value, { style: 'unit', unit, unitDisplay: 'long' }).format(value)
+}
+
+/** ["1 minute", "1 hour"] -> "1 minute and 1 hour" in the current locale */
+export function formatList(items: string[]): string {
+  return new Intl.ListFormat(intlTag.value, { style: 'long', type: 'conjunction' }).format(items)
 }
 
 /** "12.50" / "12,50" -> 1250 (with 2 decimals); empty or invalid -> undefined */
@@ -76,12 +121,8 @@ export function toMinor(value: string | number | null | undefined, minorUnit = 2
   return Number.isFinite(n) && n >= 0 ? Math.round(n * 10 ** minorUnit) : undefined
 }
 
-export const toCents = (value: string | number | null | undefined): number | undefined => toMinor(value, 2)
-
 export const minorToInput = (minor: number | undefined, minorUnit = 2): string =>
   minor === undefined ? '' : (minor / 10 ** minorUnit).toFixed(minorUnit)
-
-export const centsToInput = (cents: number | undefined): string => minorToInput(cents, 2)
 
 /** Single query value as string ('' if absent or repeated) */
 export function queryString(value: unknown): string {

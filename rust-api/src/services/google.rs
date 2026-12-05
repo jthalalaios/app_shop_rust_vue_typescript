@@ -8,10 +8,12 @@
 //!  3. The ID token comes straight from Google's token endpoint over TLS, so per OIDC Core
 //!     3.1.3.7 its signature need not be re-verified; its claims are (`iss`, `aud`, `exp`,
 //!     `nonce`, `email_verified`).
-//!  4. The user is found by Google subject, else created. An existing *password* account with
-//!     the same email is never linked automatically: local registration does not prove email
-//!     ownership, so whoever registered first could otherwise pre-hijack the Google user's
-//!     account. Those users link Google from their account page while signed in (`link`).
+//!  4. The user is found by Google subject, else created. An existing *verified* password
+//!     account with the same email is never linked automatically: those users link Google from
+//!     their account page while signed in (`link`). An *unverified* password account never
+//!     proved anything, and Google just proved the address: the Google user takes it over and
+//!     the unproven password is dropped, so whoever registered the address first cannot keep
+//!     a way in (pre-hijacking). Google sign-in marks the address verified.
 //!  5. The browser is sent to the SPA with a one-time login code in the URL *fragment*
 //!     (never sent to any server or logged); the SPA trades it for a bearer token
 //!     (`POST /auth/google/exchange`). The bearer token itself never appears in a URL.
@@ -316,19 +318,31 @@ pub async fn resolve_user(
         }
         // First sign-in: a new account, unless the email belongs to an existing one
         (None, None) => {
-            let existing: Option<(i64, bool)> =
-                sqlx::query_as("SELECT id, password_hash IS NOT NULL FROM users WHERE email = $1 FOR UPDATE")
-                    .bind(&email)
-                    .fetch_optional(&mut *tx)
-                    .await?;
+            let existing: Option<(i64, bool, bool)> = sqlx::query_as(
+                "SELECT id, password_hash IS NOT NULL, email_verified_at IS NOT NULL FROM users WHERE email = $1 FOR UPDATE",
+            )
+            .bind(&email)
+            .fetch_optional(&mut *tx)
+            .await?;
             let id = match existing {
-                Some((_, true)) => return Err(FlowError::AccountExists),
+                Some((_, true, true)) => return Err(FlowError::AccountExists),
+                // Registered with a password but never verified: Google proves the address,
+                // the unproven password and its pending link are discarded
+                Some((id, true, false)) => {
+                    sqlx::query("UPDATE users SET password_hash = NULL, updated_at = now() WHERE id = $1")
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?;
+                    sqlx::query("DELETE FROM email_verification_tokens WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
+                    tracing::info!(user_id = id, "unverified registration taken over by its Google owner");
+                    id
+                }
                 // A password-less account (its Google link was removed): Google proves the email
-                Some((id, false)) => id,
+                Some((id, false, _)) => id,
                 None => {
                     let created: Option<i64> = sqlx::query_scalar(
-                        "INSERT INTO users (name, email, password_hash, role, locale, avatar_url)
-                         VALUES ($1, $2, NULL, $3, $4, $5)
+                        "INSERT INTO users (name, email, password_hash, role, locale, avatar_url, email_verified_at)
+                         VALUES ($1, $2, NULL, $3, $4, $5, now())
                          ON CONFLICT (email) DO NOTHING RETURNING id",
                     )
                     .bind(&name)
@@ -353,13 +367,18 @@ pub async fn resolve_user(
     .bind(&claims.sub)
     .execute(&mut *tx)
     .await?;
-    // Fill in a missing avatar; never overwrite what the user has
+    // Fill in a missing avatar, never overwriting the user's. Google vouches for its address:
+    // when it is the account's address, the account's address is verified.
     let user: User = sqlx::query_as(concat!(
-        "UPDATE users SET avatar_url = COALESCE(avatar_url, $2), last_login_at = now() WHERE id = $1 RETURNING ",
+        "UPDATE users SET avatar_url = COALESCE(avatar_url, $2), last_login_at = now(),
+                          email_verified_at = CASE WHEN email = $3 THEN COALESCE(email_verified_at, now())
+                                                   ELSE email_verified_at END
+          WHERE id = $1 RETURNING ",
         user_columns!()
     ))
     .bind(user_id)
     .bind(avatar)
+    .bind(&email)
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;

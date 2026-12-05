@@ -6,19 +6,23 @@
 
 Needs the demo seed (docker compose runs it) and SEED_DEMO_PASSWORD in the environment
 or in .env. Creates throwaway users/products/orders; safe to run repeatedly.
+Registration emails are read from Mailpit (MAILPIT_URL, default http://localhost:8025).
 """
 
 import json
 import os
 import pathlib
+import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
 BASE = os.environ.get("BASE_URL", "http://localhost:8080").rstrip("/")
 API = f"{BASE}/api/v1"
+MAILPIT = os.environ.get("MAILPIT_URL", "http://localhost:8025").rstrip("/")
 
 
 def demo_password():
@@ -77,6 +81,29 @@ def check(name, condition, detail=""):
         FAILURES.append(name)
 
 
+def mailpit(path):
+    with urllib.request.urlopen(f"{MAILPIT}/api/v1{path}", timeout=10) as resp:
+        return json.loads(resp.read().decode())
+
+
+def wait_for_email(address, timeout=30):
+    """The newest email to `address` (the outbox worker delivers within seconds)"""
+    query = urllib.parse.quote(f'to:"{address}"')
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        found = mailpit(f"/search?query={query}&limit=1")["messages"]
+        if found:
+            return mailpit(f"/message/{found[0]['ID']}")
+        time.sleep(0.5)
+    raise AssertionError(f"no email to {address} within {timeout}s (is Mailpit at {MAILPIT}?)")
+
+
+def verification_token(message):
+    match = re.search(r"/verify-email\?token=([A-Za-z0-9_-]+)", message["Text"])
+    assert match, "no verification link in the email"
+    return match.group(1)
+
+
 def login(email, password=PASSWORD):
     status, body, _ = call("POST", "/auth/login", {"email": email, "password": password})
     assert status == 200, f"login {email}: {status} {body}"
@@ -123,11 +150,51 @@ def main():
     s, b, _ = call("POST", "/auth/register", {"name": "Smoke Tester", "email": email, "password": "a-long-password-1", "role": "admin"})
     check("mass assignment (role) rejected", s == 422, b)
     s, b, _ = call("POST", "/auth/register", {"name": "  Smoke Tester  ", "email": f"  {email.upper()} ", "password": "a-long-password-1"})
-    check("register 201 + bearer token", s == 201 and b["token"].startswith("shop_") and b["token_type"] == "Bearer", b)
-    check("registered as plain user, email normalised", b["user"]["role"] == "user" and b["user"]["email"] == email and b["user"]["name"] == "Smoke Tester")
-    user_token = b["token"]
+    check("register 201, no session before verification", s == 201 and "token" not in b and b["verification_required"] is True, b)
+    check("email normalised, cooldown announced", b["email"] == email and email in b["message"] and b["resend_cooldown"] == 60, b)
     s, b, _ = call("POST", "/auth/register", {"name": "Dup", "email": email, "password": "a-long-password-1"})
     check("duplicate email 422", s == 422 and "email" in b["errors"])
+
+    greek = f"smoke-el-{uuid.uuid4().hex[:10]}@example.com"
+    s, b, _ = call("POST", "/auth/register", {"name": "Μαρία", "email": greek, "password": "a-long-password-1"}, headers={"Accept-Language": "el"})
+    check("registration message in Greek", s == 201 and "Στείλαμε" in b["message"], b)
+
+    print("email verification")
+    # Sign-in attempts on the second account: each address allows 5 per 5 minutes per IP,
+    # and the first one still needs its own for the checks further down
+    s, b, _ = call("POST", "/auth/login", {"email": greek, "password": "a-long-password-1"})
+    check("unverified login refused 403 auth.email_unverified", s == 403 and b["code"] == "auth.email_unverified", b)
+    s, b, _ = call("POST", "/auth/login", {"email": greek, "password": "a-long-password-1"}, headers={"Accept-Language": "el"})
+    check("refusal is localised (el)", s == 403 and "Επιβεβαιώστε" in b["message"], b)
+    s, b, _ = call("POST", "/auth/login", {"email": greek, "password": "wrong-password"})
+    check("wrong password on unverified account: plain 401 (no hint)", s == 401 and b["code"] == "auth.failed", b)
+    mail = wait_for_email(greek)
+    check("email in the registration language (el)", "Επιβεβαιώστε" in mail["Subject"] and 'lang="el"' in mail["HTML"] and "Μαρία" in mail["HTML"], mail["Subject"])
+    mail = wait_for_email(email)
+    check("verification email delivered (subject, recipient)", "Shop" in mail["Subject"] and mail["To"][0]["Address"] == email, mail["Subject"])
+    check("email has themed HTML + text parts", "prefers-color-scheme: dark" in mail["HTML"] and "/verify-email?token=" in mail["Text"])
+    check("email greets the user", "Smoke Tester" in mail["HTML"])
+    token = verification_token(mail)
+    s, b, _ = call("POST", "/auth/email/resend", {"email": email}, honour_429=False)
+    check("resend within cooldown: 429 auth.verification.wait", s == 429 and b["code"] == "auth.verification.wait" and b["retry_after"] > 0, b)
+    s, b, _ = call("POST", "/auth/email/resend", {"email": "nobody-" + email})
+    check("resend for unknown address: 202, generic message", s == 202 and b["message"] and b["resend_cooldown"] == 60, b)
+    s, b, _ = call("POST", "/auth/email/resend", {"email": "not-an-email"})
+    check("resend validates the address", s == 422 and "email" in b["errors"], b)
+    s, b, _ = call("POST", "/auth/email/verify", {"token": "shop_" + "A" * 43})
+    check("unknown token 400 auth.verification.invalid", s == 400 and b["code"] == "auth.verification.invalid", b)
+    s, b, _ = call("POST", "/auth/email/verify", {"token": "garbage"})
+    check("malformed token 400", s == 400 and b["code"] == "auth.verification.invalid", b)
+    s, b, _ = call("POST", "/auth/email/verify", {"token": token, "extra": 1})
+    check("unknown fields rejected", s == 422, b)
+    s, b, _ = call("POST", "/auth/email/verify", {"token": token})
+    check("link verifies the address (no session)", s == 200 and b["email"] == email and "token" not in b, b)
+    s, b, _ = call("POST", "/auth/email/verify", {"token": token})
+    check("link works once", s == 400 and b["code"] == "auth.verification.invalid", b)
+    s, b, _ = call("POST", "/auth/login", {"email": email, "password": "a-long-password-1"})
+    check("verified user signs in", s == 200 and b["token"].startswith("shop_") and b["user"]["email_verified_at"], b)
+    check("registered as plain user, name trimmed", b["user"]["role"] == "user" and b["user"]["name"] == "Smoke Tester")
+    user_token = b["token"]
     s, b, _ = call("POST", "/auth/login", {"email": email, "password": "wrong-password"})
     check("bad password 401 (generic message)", s == 401 and "credentials" in b["message"])
     s, b, _ = call("POST", "/auth/login", {"email": "nobody-" + email, "password": "wrong-password"})

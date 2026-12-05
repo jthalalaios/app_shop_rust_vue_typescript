@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import { ApiError } from '@/api/http'
 import GoogleSignIn from '@/components/GoogleSignIn.vue'
+import VerificationNotice from '@/components/VerificationNotice.vue'
 import { t, tMaybe } from '@/i18n'
 import { safeRedirect } from '@/router'
 import { useAuthStore } from '@/stores/auth'
@@ -14,12 +15,22 @@ const toast = useToastStore()
 const route = useRoute()
 const router = useRouter()
 
-const form = reactive({ email: '', password: '', remember: false })
+/** The API's code for a correct password on an address that is not verified yet */
+const EMAIL_UNVERIFIED = 'auth.email_unverified'
+
+// Prefilled after registering or verifying (?email=...)
+const form = reactive({ email: typeof route.query.email === 'string' ? route.query.email : '', password: '', remember: false })
 const error = ref('')
 const submitting = ref(false)
+/** The address whose sign-in was refused as unverified: shows the resend panel */
+const unverifiedEmail = ref<string | null>(null)
 
-// A failed Google sign-in lands here with ?oauth_error=<code>
 onMounted(() => {
+  if (typeof route.query.email === 'string') {
+    const { email: _, ...rest } = route.query
+    void router.replace({ query: rest })
+  }
+  // A failed Google sign-in lands here with ?oauth_error=<code>
   const code = route.query.oauth_error
   if (typeof code !== 'string') return
   error.value = tMaybe(`auth.oauth.${code}`) ?? t('auth.oauth.server')
@@ -31,12 +42,17 @@ async function submit(): Promise<void> {
   if (submitting.value) return
   submitting.value = true
   error.value = ''
+  unverifiedEmail.value = null
   try {
     await auth.login(form.email, form.password, form.remember)
     toast.success(t('auth.welcome_named', { name: auth.user?.name ?? '' }))
     void router.replace(safeRedirect(route.query.redirect))
   } catch (err) {
-    if (err instanceof ApiError && err.status === 429) {
+    if (err instanceof ApiError && err.code === EMAIL_UNVERIFIED) {
+      // Right password, unverified address: a notification plus the way out (resend)
+      unverifiedEmail.value = form.email.trim().toLowerCase()
+      toast.warning(err.display)
+    } else if (err instanceof ApiError && err.status === 429) {
       error.value = t('auth.too_many_attempts', { seconds: err.retryAfter ?? 60 })
     } else if (err instanceof ApiError) {
       // The API's message, in the selected language (wrong credentials, disabled account, ...)
@@ -60,9 +76,10 @@ async function submit(): Promise<void> {
           <p class="muted">{{ $t('auth.welcome_back') }}</p>
         </div>
         <p v-if="error" class="alert" role="alert">{{ error }}</p>
+        <VerificationNotice v-if="unverifiedEmail" variant="unverified" :email="unverifiedEmail" />
         <div class="field">
           <label for="email">{{ $t('common.email') }}</label>
-          <input id="email" v-model="form.email" class="input" type="email" autocomplete="username" required maxlength="254" />
+          <input id="email" v-model="form.email" class="input" type="email" autocomplete="username" required maxlength="254" @input="unverifiedEmail = null" />
         </div>
         <div class="field">
           <label for="password">{{ $t('common.password') }}</label>
@@ -83,32 +100,3 @@ async function submit(): Promise<void> {
     </form>
   </div>
 </template>
-
-<style>
-.auth-page {
-  display: grid;
-  place-items: center;
-}
-
-.auth-card {
-  width: 100%;
-  max-width: 420px;
-  box-shadow: var(--shadow-lg);
-}
-
-.auth-card .card-body {
-  padding: 32px;
-}
-
-.auth-card h1 {
-  margin-bottom: 4px;
-}
-
-.auth-card p {
-  margin: 0;
-}
-
-.center {
-  text-align: center;
-}
-</style>

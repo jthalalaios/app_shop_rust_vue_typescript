@@ -1,8 +1,10 @@
 pub mod auth;
 pub mod cache;
 pub mod chat;
+pub mod email_verification;
 pub mod exchange_rates;
 pub mod google;
+pub mod mail;
 pub mod orders;
 pub mod passwords;
 pub mod rate_limiter;

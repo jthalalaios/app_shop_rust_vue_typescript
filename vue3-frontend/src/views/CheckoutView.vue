@@ -5,8 +5,10 @@ import { useRouter } from 'vue-router'
 import { ordersApi } from '@/api'
 import { ApiError } from '@/api/http'
 import EmptyState from '@/components/EmptyState.vue'
-import { useAuthStore } from '@/stores/auth'
+import RateNote from '@/components/RateNote.vue'
 import { t } from '@/i18n'
+import { currencyName } from '@/i18n/labels'
+import { useAuthStore } from '@/stores/auth'
 import { useCartStore } from '@/stores/cart'
 import { useCurrencyStore } from '@/stores/currency'
 import { useToastStore } from '@/stores/toast'
@@ -60,6 +62,8 @@ async function placeOrder(): Promise<void> {
         shipping_postal_code: form.shipping_postal_code,
         notes: form.notes.trim() || null,
         currency: currency.active.code,
+        // Pins the price the customer saw: a rate refreshed meanwhile is a 409, never a silent change
+        ...(currency.active.is_base || !currency.active.rate ? {} : { expected_rate: currency.active.rate }),
       },
       cart.checkoutKey,
     )
@@ -67,7 +71,12 @@ async function placeOrder(): Promise<void> {
     toast.success(t('checkout.placed', { id: order.id }))
     void router.replace({ name: 'order', params: { id: order.id } })
   } catch (err) {
-    if (err instanceof ApiError && err.isValidation) {
+    if (err instanceof ApiError && err.code === 'currency.rate_changed') {
+      // The hourly refresh landed between showing the total and placing the order: show the new
+      // prices and let the customer confirm them (same idempotency key: nothing was placed)
+      await currency.refresh()
+      toast.warning(err.display)
+    } else if (err instanceof ApiError && err.isValidation) {
       errors.value = err.errors
       // The currency was withdrawn meanwhile (stale rate): show current prices
       if (err.errors.currency) void currency.refresh()
@@ -144,13 +153,11 @@ const first = (field: string) => errors.value[field]?.[0]
           <div v-if="payable.length > 1" class="field">
             <label for="pay-in">{{ $t('checkout.pay_in') }}</label>
             <select id="pay-in" v-model="payIn" class="select" :disabled="submitting">
-              <option v-for="c in payable" :key="c.code" :value="c.code">{{ c.code }} · {{ c.name }}</option>
+              <option v-for="c in payable" :key="c.code" :value="c.code">{{ c.code }} · {{ currencyName(c.code, c.name) }}</option>
             </select>
             <p v-if="first('currency')" class="field-error">{{ first('currency') }}</p>
           </div>
-          <p v-if="currency.isConverted" class="muted small">
-            {{ $t('money.converted_note', { currency: currency.active.code, base: currency.base.code }) }}
-          </p>
+          <RateNote />
           <p v-if="first('items')" class="field-error">{{ first('items') }}</p>
           <button class="btn btn-primary btn-lg btn-block" type="submit" :disabled="submitting">
             {{ submitting ? $t('checkout.placing') : $t('checkout.place_order') }}

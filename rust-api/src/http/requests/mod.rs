@@ -30,12 +30,19 @@ pub struct RegisterRequest {
     pub email: String,
     #[validate(length(min = PW_MIN, max = PW_MAX, message = "validation.password_between"))]
     pub password: String,
+    /// The display currency picked before signing up; kept on the new account when offered
+    #[validate(custom(function = "currency_code"))]
+    pub currency: Option<String>,
 }
 
 impl FormRequest for RegisterRequest {
     fn prepare(&mut self) {
         trim(&mut self.name);
         self.email = self.email.trim().to_lowercase();
+        trim_opt(&mut self.currency);
+        if let Some(c) = self.currency.as_mut() {
+            c.make_ascii_uppercase();
+        }
     }
 }
 
@@ -58,6 +65,33 @@ impl FormRequest for LoginRequest {
     }
 }
 
+/// The token from an emailed verification link
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct VerifyEmailRequest {
+    #[validate(length(min = 1, max = 128, message = "auth.verification.invalid"))]
+    pub token: String,
+}
+
+impl FormRequest for VerifyEmailRequest {
+    fn prepare(&mut self) {
+        trim(&mut self.token);
+    }
+}
+
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct ResendVerificationRequest {
+    #[validate(email(message = "validation.email_invalid"), length(max = 254, message = "validation.email_max"))]
+    pub email: String,
+}
+
+impl FormRequest for ResendVerificationRequest {
+    fn prepare(&mut self) {
+        self.email = self.email.trim().to_lowercase();
+    }
+}
+
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ChangePasswordRequest {
@@ -77,6 +111,15 @@ fn currency_code(code: &str) -> Result<(), ValidationError> {
     } else {
         Err(ValidationError::new("currency").with_message("validation.currency_invalid".into()))
     }
+}
+
+/// A positive decimal as the API writes rates ("1.0825", "174.0015")
+fn decimal_rate(raw: &str) -> Result<(), ValidationError> {
+    let valid = raw.len() <= 40
+        && raw.split_once('.').map_or(!raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit()), |(int, frac)| {
+            !int.is_empty() && !frac.is_empty() && int.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit())
+        });
+    if valid { Ok(()) } else { Err(ValidationError::new("rate").with_message("validation.rate_invalid".into())) }
 }
 
 /// UI preferences that follow the user across devices
@@ -255,11 +298,17 @@ pub struct CreateOrderRequest {
     /// Checkout currency (ISO 4217); the base currency (EUR) when omitted
     #[validate(custom(function = "currency_code"))]
     pub currency: Option<String>,
+    /// The exchange rate the customer was shown (the `rate` from `/currencies`). When it no
+    /// longer is the current rate, the order is refused (409 `currency.rate_changed`) rather
+    /// than charged at a price the customer never saw.
+    #[validate(custom(function = "decimal_rate"))]
+    pub expected_rate: Option<String>,
 }
 
 impl FormRequest for CreateOrderRequest {
     fn prepare(&mut self) {
         trim_opt(&mut self.currency);
+        trim_opt(&mut self.expected_rate);
         if let Some(c) = self.currency.as_mut() {
             c.make_ascii_uppercase();
         }
