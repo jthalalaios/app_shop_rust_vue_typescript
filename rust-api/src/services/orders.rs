@@ -18,13 +18,16 @@
 //! * every stock change bumps `products.version`, so a back-office edit made from a form
 //!   loaded before the sale is refused instead of resurrecting sold stock.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use sqlx::FromRow;
 
 use crate::{
     models::{currency::Currency, order::OrderStatus, payment::PaymentStatus},
-    services::payments,
+    services::{
+        payments,
+        realtime::events::{Event, Topic},
+    },
     state::AppState,
     support::{
         db,
@@ -223,8 +226,10 @@ async fn place_once(
 
     let order_id: i64 = sqlx::query_scalar(
         "INSERT INTO orders (user_id, total_cents, shipping_name, shipping_address, shipping_city, shipping_postal_code, notes,
-                             currency, exchange_rate, currency_minor_unit, currency_total_minor, idempotency_key)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $10, $11, $12) RETURNING id",
+                             currency, exchange_rate, currency_minor_unit, currency_total_minor, idempotency_key,
+                             payment_due_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $10, $11, $12, now() + make_interval(secs => $13))
+         RETURNING id",
     )
     .bind(user_id)
     .bind(total)
@@ -238,6 +243,7 @@ async fn place_once(
     .bind(rate.minor_unit)
     .bind(currency_total)
     .bind(idempotency_key)
+    .bind(state.config.payments.unpaid_order_timeout.map(|d| d.as_secs_f64()))
     .fetch_one(&mut *tx)
     .await?;
 
@@ -258,6 +264,11 @@ async fn place_once(
     Ok(Placed { order_id, product_ids: ids, replayed: false })
 }
 
+/// An unpaid order past its deadline is still spared while its payment was opened this recently
+/// (the customer is on the card form or in 3-D Secure). `created_at`, not `updated_at`: syncs
+/// with the provider touch the latter, and must not keep an abandoned order alive.
+pub const ACTIVE_PAYMENT_GRACE: Duration = Duration::from_secs(15 * 60);
+
 /// Who asks for a status change
 #[derive(Clone, Copy)]
 pub enum Actor {
@@ -265,10 +276,13 @@ pub enum Actor {
     Customer(i64),
     /// Operator / admin (route already gated by `orders.update_status`)
     Staff,
+    /// The shop itself: cancels orders left unpaid past the payment timeout
+    System,
 }
 
 /// A status change's side effects for the caller to finish
 pub struct Transitioned {
+    pub owner_id: i64,
     /// Products whose stock was restored (their cached pages are stale)
     pub restored: Vec<i64>,
     /// The order's live payment, which must now be cancelled or refunded at the provider
@@ -281,16 +295,18 @@ pub async fn transition(state: &AppState, order_id: i64, next: OrderStatus, acto
     if let Some(payment_id) = done.settle_payment {
         payments::settle_in_background(state, payment_id);
     }
+    state.hub.publish(&Topic::User(done.owner_id), &Event::OrderUpdated { order_id, status: next }).await;
     Ok(done)
 }
 
 async fn transition_once(state: &AppState, order_id: i64, next: OrderStatus, actor: Actor) -> AppResult<Transitioned> {
     let mut tx = db::begin(&state.db).await?;
-    let row: Option<(i64, String)> = sqlx::query_as("SELECT user_id, status FROM orders WHERE id = $1 FOR UPDATE")
-        .bind(order_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    let (owner_id, status) = row.ok_or(AppError::NotFound)?;
+    let row: Option<(i64, String, bool)> =
+        sqlx::query_as("SELECT user_id, status, COALESCE(payment_due_at < now(), FALSE) FROM orders WHERE id = $1 FOR UPDATE")
+            .bind(order_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let (owner_id, status, overdue) = row.ok_or(AppError::NotFound)?;
     let current =
         OrderStatus::parse(&status).ok_or_else(|| AppError::Internal(anyhow::anyhow!("unknown order status {status:?}")))?;
 
@@ -302,6 +318,10 @@ async fn transition_once(state: &AppState, order_id: i64, next: OrderStatus, act
             return Err(AppError::conflict("orders.only_pending_cancellable"));
         }
     }
+    // Re-checked under the lock: the order may have been paid since the sweep picked it
+    if matches!(actor, Actor::System) && !(current == OrderStatus::Pending && next == OrderStatus::Cancelled && overdue) {
+        return Err(AppError::conflict("orders.only_pending_cancellable"));
+    }
     if !current.can_become(next) {
         return Err(AppError::Conflict(
             Msg::new("orders.invalid_transition").arg("from", current.as_str()).arg("to", next.as_str()),
@@ -309,17 +329,22 @@ async fn transition_once(state: &AppState, order_id: i64, next: OrderStatus, act
     }
 
     // Same lock order as payments: orders -> payments -> products
-    let live: Option<(i64, String)> = sqlx::query_as(
-        "SELECT id, status FROM payments
+    let live: Option<(i64, String, bool)> = sqlx::query_as(
+        "SELECT id, status, created_at > now() - make_interval(secs => $2) FROM payments
           WHERE order_id = $1 AND status IN ('pending', 'requires_action', 'processing', 'succeeded')
           FOR UPDATE",
     )
     .bind(order_id)
+    .bind(ACTIVE_PAYMENT_GRACE.as_secs_f64())
     .fetch_optional(&mut *tx)
     .await?;
-    let live = live.map(|(id, status)| (id, PaymentStatus::parse(&status).unwrap_or(PaymentStatus::Failed)));
+    let live = live.map(|(id, status, recent)| (id, PaymentStatus::parse(&status).unwrap_or(PaymentStatus::Failed), recent));
     let mut settle_payment = None;
-    if let Some((payment_id, payment_status)) = live {
+    if let Some((payment_id, payment_status, recent)) = live {
+        if matches!(actor, Actor::System) && payment_status.is_open() && recent {
+            // The customer just started paying (card form, 3-D Secure): give them the time
+            return Err(AppError::conflict("payments.processing"));
+        }
         if payment_status == PaymentStatus::Processing {
             // The bank has not answered yet: wait for the outcome rather than guess it
             return Err(AppError::conflict("payments.processing"));
@@ -363,7 +388,7 @@ async fn transition_once(state: &AppState, order_id: i64, next: OrderStatus, act
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(Transitioned { restored, settle_payment })
+    Ok(Transitioned { owner_id, restored, settle_payment })
 }
 
 #[cfg(test)]

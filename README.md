@@ -33,13 +33,22 @@ with a Laravel-style structure, and the storefront and back office are a **Vue 3
 - **Live chat over WebSockets**: a community chat (one message every 10 s, mute/unmute
   moderation) and order support, where a customer opens a conversation about an order and an
   operator accepts it from a live queue with notifications.
+- **Who is online**: beside the community chat, a live panel lists everyone signed in with the
+  app open, grouped into **Administrators**, **Operators** and **Members**, with avatars, counts
+  and a filter. Correct across API replicas (Redis heartbeats), names and roles only.
+- **Live order updates**: any status change (staff, another tab, or an unpaid order expiring)
+  refreshes the customer's open order page at once.
 - **Online payments**: Stripe (cards, 3-D Secure, wallets through the Payment Element) behind a
   pluggable provider interface, with a `fake` provider for development. Signed webhooks, no
   double charges (database-enforced), automatic refunds when a paid order is cancelled, and a
-  reconciler that catches up on missed webhooks.
+  reconciler that catches up on missed webhooks. With Stripe, checkout opens the payment form
+  straight away.
+- **Payment deadline**: an unpaid order holds its stock for `ORDER_PAYMENT_TIMEOUT_MINUTES`
+  (default 2 hours, shown at checkout and on the order page), then is cancelled and its stock goes
+  back on sale. A customer mid-payment is never cut off, and money that arrives late is refunded.
 - **Safe checkout**: row locks in a fixed order, automatic retries on lock conflicts, idempotency
-  keys (in Redis and in the database), optimistic locking for admin edits, and every error
-  returned to the UI with a message.
+  keys (guaranteed by the database, cached in Redis), optimistic locking for admin edits, and every
+  error returned to the UI with a message.
 - **Security**: revocable bearer tokens (only hashes stored), Argon2id passwords, Redis rate
   limiting, strict input validation, CSP and other security headers, non-root read-only containers.
 - **Performance**: Redis-cached catalog with instant invalidation, and indexed search and
@@ -75,11 +84,14 @@ Load 100k test users: `docker compose run --rm seed users:bulk-seed 100000`
 
 ### Upgrading an existing install
 
-The new features come with seven database migrations: OAuth identities and user preferences,
+The new features come with nine database migrations: OAuth identities and user preferences,
 currencies and exchange rates, global chat, support conversations, email verification with the
-email outbox, the curated list of ten currencies, and the state of the exchange-rate job. They
-run automatically when the API starts. Accounts that already exist are marked verified, so
-nobody is locked out. Users whose saved currency is no longer offered are switched to EUR:
+email outbox, the curated list of ten currencies, the state of the exchange-rate job, online
+payments (payments, webhook events, the Stripe customer id on users, checkout idempotency keys on
+orders), and order payment deadlines. They run automatically when the API starts. Accounts that
+already exist are marked verified, so nobody is locked out. Users whose saved currency is no
+longer offered are switched to EUR. Orders placed before payment deadlines existed get none, so
+turning online payment on never cancels them:
 
 ```bash
 docker compose up -d --build api nginx mailpit   # api: migrations + new code; nginx: WebSocket route
@@ -110,6 +122,7 @@ Mailpit.
 | `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY` | empty | Required with `stripe`. Test keys outside production, live keys in production (startup refuses otherwise). |
 | `STRIPE_WEBHOOK_SECRET` | empty | Required with `stripe`: the `whsec_...` secret of the webhook endpoint `<APP_URL>/api/v1/payments/webhooks/stripe` (locally: from `stripe listen`). |
 | `STRIPE_API_VERSION` | account default | Optional pinned Stripe API version, e.g. `2025-03-31.basil`. |
+| `ORDER_PAYMENT_TIMEOUT_MINUTES` | `120` | With online payment on: minutes an order may stay unpaid before it is cancelled and its stock released (15 to 10080, or `0` for never). Stamped on each order at checkout. |
 | `MAIL_HOST` | `mailpit` | SMTP server. Gmail: `smtp.gmail.com`. Required in production. |
 | `MAIL_USERNAME`, `MAIL_PASSWORD` | empty | SMTP login. Gmail: the address and a Google App Password. Set both, or neither. |
 | `MAIL_PORT`, `MAIL_ENCRYPTION` | `587`, `starttls` (`1025`, `none` for Mailpit) | `starttls`, `tls` (port 465) or `none`. `none` is only allowed in development. |
@@ -152,7 +165,7 @@ and link Google from *My account*.
 Port 587 with STARTTLS is the default (`MAIL_PORT=465` + `MAIL_ENCRYPTION=tls` also works). A free
 Gmail account sends to about 500 recipients a day.
 
-## Languages, currencies and live chat at a glance
+## Languages, currencies, payments and live chat at a glance
 
 - **Language**: the EN / ΕΛ selector in the header. The choice is remembered in the browser and,
   when signed in, on the account. The API reads `Accept-Language` and returns every message,
@@ -174,7 +187,13 @@ Gmail account sends to about 500 recipients a day.
     also shows the job's state: last success, next run, failures in a row and the last error.
 - **Community chat** (`/chat`): every signed-in user can post one message every
   `CHAT_COOLDOWN_SECONDS`. Moderators mute people from a message and unmute them in *Chat
-  moderation*.
+  moderation*. The *Online now* panel beside the room shows who is here, live, in three groups:
+  Administrators, Operators and Members, each person with their name and an avatar (you are
+  highlighted). Past 12 people a filter box appears; on narrow screens the panel moves under the
+  room.
+- **Paying** (`PAYMENT_PROVIDER=stripe` or `fake`): after *Place order* the order page shows the
+  payment card (with Stripe, its form is already open) and the deadline to pay by. Unpaid past it,
+  the order is cancelled by itself and the page updates live. Cancelling a paid order refunds it.
 - **Order support** (`/support`, or *Get help with this order* on an order page): the customer
   enters the order number and a message. Operators see the request in the *Support desk* queue,
   with a badge, a toast and optional desktop notifications. One operator accepts it, then both
@@ -193,6 +212,10 @@ python3 scripts/smoke_test.py          # REST API end-to-end checks against :808
                                        # email verification flow (reads Mailpit on :8025)
 node scripts/realtime_test.mjs         # WebSockets, chat cooldown and moderation, support
                                        # queue races, checkout locking, currencies, i18n (Node 22+)
+python3 scripts/payments_test.py       # checkout idempotency, payments, refunds, deadlines and the
+                                       # expiry sweep, DB invariants (fake provider, ~1.5 min)
+node scripts/presence_test.mjs         # who is online: joins, leaves, tabs, role groups; live
+                                       # order updates (Node 22+)
 cd rust-api && cargo test              # API unit tests (en/el catalog parity, email templates,
                                        # rate retry schedule, rate comparison)
 cd vue3-frontend && npm run build      # type check (translations included) + production bundle
@@ -204,26 +227,29 @@ cd vue3-frontend && npm run build      # type check (translations included) + pr
 rust-api/        REST API: routes, middleware, controllers, requests, policies, models, services
   lang/          API messages in English and Greek (en.json, el.json)
   migrations/    SQL migrations (users, catalog, orders, OAuth, currencies, chat, support,
-                 email verification + outbox, exchange-rate job state)
-  src/services/  business logic, incl. exchange_rates.rs (hourly job, retries, Redis cache)
+                 email verification + outbox, exchange-rate job state, payments,
+                 payment deadlines)
+  src/services/  business logic, incl. exchange_rates.rs (hourly job, retries, Redis cache),
+                 payments/ (providers, reconciler, unpaid order expiry), realtime/presence.rs
 vue3-frontend/   Vue 3 SPA: storefront + role-aware back office
   src/i18n/      UI translations (en.ts is the source, el.ts is type-checked against it)
   src/stores/    Pinia stores, the app's state: auth, cart, currency, preferences (theme,
-                 language, account sync), realtime (live connection), chat, support, toast
+                 language, account sync), realtime (live connection), chat, presence (who
+                 is online), support, toast
   src/realtime/  WebSocket client (tickets, reconnect, request/ack)
 configuration/   dev nginx gateway (/api, /api/v1/ws WebSocket, / Vite)
 deploy/docker/   production images (distroless API ~52 MB, unprivileged nginx frontend)
 deploy/k8s/      Kubernetes manifests (Kustomize overlays: local kind cluster, production)
-scripts/         end-to-end tests: smoke_test.py (REST), realtime_test.mjs (WebSockets, currency)
+scripts/         end-to-end tests: smoke_test.py (REST), realtime_test.mjs (WebSockets, currency),
+                 payments_test.py (checkout + payments), presence_test.mjs (who is online)
 ```
 
 ## Documentation
 
 - [docs/GUIDE.md](docs/GUIDE.md): API endpoints, roles and permissions, security, languages,
-  multi-currency and the exchange-rate job, Google sign-in, email verification and delivery, the WebSocket protocol,
-  locking and error handling, and development
+  multi-currency and the exchange-rate job, Google sign-in, email verification and delivery,
+  online payments and payment deadlines, the WebSocket protocol and online presence, locking and
+  error handling, and development
 - [deploy/k8s/README.md](deploy/k8s/README.md): Kubernetes architecture, deployment and capacity
-
-> Payments are not integrated: orders start as `pending` and staff confirm them.
 
 > Used Opus 5.5

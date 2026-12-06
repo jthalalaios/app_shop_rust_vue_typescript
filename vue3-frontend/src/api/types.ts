@@ -171,6 +171,8 @@ export interface Order {
   shipping_city: string
   shipping_postal_code: string
   notes: string | null
+  /** Still unpaid then, the order is cancelled and its stock released (null: no deadline) */
+  payment_due_at: string | null
   created_at: string
   updated_at: string
   items?: OrderItem[]
@@ -212,6 +214,8 @@ export interface PaymentsMeta {
   publishable_key: string | null
   /** Real money (live keys) or test mode */
   livemode: boolean
+  /** Minutes an order may stay unpaid before it is cancelled (null: never) */
+  unpaid_order_timeout_minutes: number | null
 }
 
 export interface CreateOrderInput {
@@ -286,6 +290,24 @@ export interface RefreshReport {
 }
 
 // Global chat
+
+/** Someone with the app open right now: public name and role only */
+export interface OnlineUser {
+  id: number
+  name: string
+  role: Role
+}
+
+/** Who is online, grouped as the chat shows it */
+export interface PresenceSnapshot {
+  /** Everyone online, listed or not */
+  total: number
+  administrators: OnlineUser[]
+  operators: OnlineUser[]
+  members: OnlineUser[]
+  /** More members are online than listed */
+  members_truncated: boolean
+}
 
 export interface ChatMessage {
   id: number

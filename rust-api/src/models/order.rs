@@ -62,6 +62,8 @@ pub struct Order {
     pub shipping_city: String,
     pub shipping_postal_code: String,
     pub notes: Option<String>,
+    /// Unpaid past this, the order is cancelled and its stock released (`None`: no deadline)
+    pub payment_due_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -82,7 +84,7 @@ const SELECT: &str = "SELECT o.id, o.user_id, u.name AS user_name, u.email AS us
         o.currency::text AS currency, trim_scale(o.exchange_rate)::text AS exchange_rate, o.currency_minor_unit,
         o.currency_total_minor,
         (SELECT COALESCE(sum(i.quantity), 0)::bigint FROM order_items i WHERE i.order_id = o.id) AS item_count,
-        o.shipping_name, o.shipping_address, o.shipping_city, o.shipping_postal_code, o.notes, o.created_at, o.updated_at
+        o.shipping_name, o.shipping_address, o.shipping_city, o.shipping_postal_code, o.notes, o.payment_due_at, o.created_at, o.updated_at
      FROM orders o JOIN users u ON u.id = o.user_id";
 
 #[derive(Debug, Default)]

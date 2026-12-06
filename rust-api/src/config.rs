@@ -134,6 +134,9 @@ pub enum PaymentProviderConfig {
 pub struct PaymentConfig {
     /// `None`: online payment is switched off (orders stay pending until staff mark them paid)
     pub provider: Option<PaymentProviderConfig>,
+    /// How long a pending order may wait for its payment before it is cancelled and its stock
+    /// released (`None`: never; always so when online payment is off, since staff mark orders paid)
+    pub unpaid_order_timeout: Option<Duration>,
 }
 
 #[derive(Clone)]
@@ -229,7 +232,7 @@ impl std::fmt::Debug for PaymentConfig {
                 .field("livemode", &stripe.livemode())
                 .field("api_version", &stripe.api_version.as_deref().unwrap_or("account default")),
         };
-        d.finish()
+        d.field("unpaid_order_timeout", &self.unpaid_order_timeout).finish()
     }
 }
 
@@ -457,6 +460,16 @@ fn stripe_config(
     Ok(StripeConfig { secret_key, publishable_key, webhook_secret, api_url, api_version })
 }
 
+/// `ORDER_PAYMENT_TIMEOUT_MINUTES`: 0 keeps unpaid orders forever. Shorter than 15 minutes would
+/// cancel people still typing their card details; longer than a week keeps stock reserved for
+/// nobody. Without online payment there is nothing to wait for (staff mark orders paid).
+fn unpaid_order_timeout(payments_enabled: bool, minutes: u64) -> Result<Option<Duration>> {
+    if minutes != 0 && !(15..=10_080).contains(&minutes) {
+        bail!("ORDER_PAYMENT_TIMEOUT_MINUTES={minutes} must be 0 (never) or between 15 and 10080 (one week)");
+    }
+    Ok((payments_enabled && minutes > 0).then(|| Duration::from_secs(minutes * 60)))
+}
+
 fn payment_config(app_env: AppEnv) -> Result<PaymentConfig> {
     let provider = match var("PAYMENT_PROVIDER").map(|p| p.to_ascii_lowercase()).as_deref() {
         None | Some("none" | "disabled") => None,
@@ -474,7 +487,9 @@ fn payment_config(app_env: AppEnv) -> Result<PaymentConfig> {
         )?)),
         Some(other) => bail!("PAYMENT_PROVIDER={other:?} must be stripe, fake or none"),
     };
-    Ok(PaymentConfig { provider })
+    let minutes = parsed("ORDER_PAYMENT_TIMEOUT_MINUTES", 120u64)?;
+    let unpaid_order_timeout = unpaid_order_timeout(provider.is_some(), minutes)?;
+    Ok(PaymentConfig { provider, unpaid_order_timeout })
 }
 
 impl Config {
@@ -716,6 +731,19 @@ mod tests {
             None,
             version.map(Into::into),
         )
+    }
+
+    #[test]
+    fn unpaid_order_timeout_rules() {
+        assert_eq!(unpaid_order_timeout(true, 120).unwrap(), Some(Duration::from_secs(7200)));
+        assert_eq!(unpaid_order_timeout(true, 15).unwrap(), Some(Duration::from_secs(900)));
+        assert_eq!(unpaid_order_timeout(true, 10_080).unwrap(), Some(Duration::from_secs(604_800)));
+        // 0 switches it off; so does paying on delivery
+        assert_eq!(unpaid_order_timeout(true, 0).unwrap(), None);
+        assert_eq!(unpaid_order_timeout(false, 120).unwrap(), None);
+        for bad in [1, 14, 10_081] {
+            assert!(unpaid_order_timeout(true, bad).is_err(), "{bad} minutes accepted");
+        }
     }
 
     #[test]

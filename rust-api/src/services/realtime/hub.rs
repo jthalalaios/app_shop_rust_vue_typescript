@@ -22,7 +22,10 @@ use futures_util::StreamExt;
 use redis::aio::ConnectionManager;
 use tokio::sync::{Notify, mpsc};
 
-use super::events::{Control, Event, Topic};
+use super::{
+    events::{Control, Event, Topic},
+    presence::Presence,
+};
 
 const CHANNEL_PREFIX: &str = "shop:ws:";
 /// Frames queued per connection before it counts as too slow
@@ -55,6 +58,7 @@ struct Inner {
     connections: AtomicUsize,
     client: redis::Client,
     publisher: ConnectionManager,
+    presence: Presence,
 }
 
 #[derive(Clone)]
@@ -70,6 +74,7 @@ impl Hub {
                 next_id: AtomicU64::new(1),
                 connections: AtomicUsize::new(0),
                 client,
+                presence: Presence::new(publisher.clone()),
                 publisher,
             }),
         }
@@ -123,6 +128,11 @@ impl Hub {
             }
         }
         self.inner.connections.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// Who is online, across replicas
+    pub fn presence(&self) -> &Presence {
+        &self.inner.presence
     }
 
     pub fn connection_count(&self) -> usize {

@@ -19,6 +19,7 @@ import type {
   OrderStatus,
   Paginated,
   Payment,
+  PresenceSnapshot,
   Product,
   ProductInput,
   Profile,
@@ -72,6 +73,7 @@ export const realtimeApi = {
 
 export const chatApi = {
   history: (before?: number, limit = 50) => http.get<ChatHistory>('/chat/messages', { before, limit }),
+  presence: () => http.get<PresenceSnapshot>('/chat/presence'),
   mutes: () => http.get<MuteListItem[]>('/chat/mutes'),
   mute: (user_id: number, minutes: number | null, reason: string | null) =>
     http.post<Mute>('/chat/mutes', { user_id, minutes, reason }),

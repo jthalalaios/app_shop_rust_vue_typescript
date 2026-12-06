@@ -29,7 +29,6 @@ use crate::{
 };
 
 const IDEMPOTENCY_TTL: u64 = 24 * 3600;
-const PENDING: &str = "pending";
 
 /// Loads an order with its line items
 pub async fn load(state: &AppState, id: i64) -> AppResult<OrderResource> {
@@ -64,24 +63,25 @@ pub async fn store(
     state.limiter.hit(&format!("orders:{}", user.id), 10, 60, OnError::Allow).await?;
 
     // A retried checkout (double click, flaky network) returns the first order, never a second.
-    // Redis answers repeats fast; the database (unique key per user) is the guarantee.
+    // The database is the guarantee: `orders::place` serialises a user's checkouts on an advisory
+    // lock and stores the key on the order (unique per user). Redis only caches finished results so
+    // replays skip the database; it never holds a "pending" claim, because a request dropped
+    // mid-flight (client gone, pod killed) would leave that claim behind and refuse every retry.
     let raw_key = idempotency_key(&headers)?;
     let idem_key = raw_key.as_deref().map(|k| cache::key(format_args!("idem:order:{}:{k}", user.id)));
     if let Some(key) = &idem_key {
         let mut conn = state.cache.conn();
-        let claimed: redis::RedisResult<Option<String>> =
-            redis::cmd("SET").arg(key).arg(PENDING).arg("NX").arg("EX").arg(IDEMPOTENCY_TTL).query_async(&mut conn).await;
-        match claimed {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                let existing: Option<String> = redis::cmd("GET").arg(key).query_async(&mut conn).await.unwrap_or(None);
-                return match existing.and_then(|v| v.parse::<i64>().ok()) {
-                    Some(order_id) => Ok((StatusCode::OK, Json(load(&state, order_id).await?))),
-                    None => Err(AppError::conflict("orders.in_progress")),
-                };
+        let cached: redis::RedisResult<Option<String>> = redis::cmd("GET").arg(key).query_async(&mut conn).await;
+        match cached {
+            Ok(Some(value)) => {
+                if let Ok(order_id) = value.parse::<i64>() {
+                    tracing::debug!(user_id = user.id, order_id, "checkout replayed from cache");
+                    return Ok((StatusCode::OK, Json(load(&state, order_id).await?)));
+                }
             }
-            // Redis down: checkout still works, just without replay protection
-            Err(e) => tracing::warn!(error = %e, "idempotency store unavailable"),
+            Ok(None) => {}
+            // Redis down: the database still deduplicates
+            Err(e) => tracing::warn!(error = %e, "idempotency cache unavailable"),
         }
     }
 
@@ -100,20 +100,15 @@ pub async fn store(
     };
 
     let pricing = orders::Pricing { currency: req.currency.as_deref(), expected_rate: req.expected_rate.as_deref() };
-    let placed = orders::place(&state, user.id, &lines, &shipping, pricing, raw_key.as_deref()).await;
-    let mut conn = state.cache.conn();
-    let orders::Placed { order_id, product_ids, replayed } = match placed {
-        Ok(v) => v,
-        Err(e) => {
-            if let Some(key) = &idem_key {
-                let _: redis::RedisResult<()> = redis::cmd("DEL").arg(key).query_async(&mut conn).await;
-            }
-            return Err(e);
-        }
-    };
+    let orders::Placed { order_id, product_ids, replayed } =
+        orders::place(&state, user.id, &lines, &shipping, pricing, raw_key.as_deref()).await?;
     if let Some(key) = &idem_key {
-        let _: redis::RedisResult<()> =
+        let mut conn = state.cache.conn();
+        let saved: redis::RedisResult<()> =
             redis::cmd("SET").arg(key).arg(order_id).arg("EX").arg(IDEMPOTENCY_TTL).query_async(&mut conn).await;
+        if let Err(e) = saved {
+            tracing::warn!(error = %e, order_id, "could not cache the checkout result");
+        }
     }
     if replayed {
         return Ok((StatusCode::OK, Json(load(&state, order_id).await?)));

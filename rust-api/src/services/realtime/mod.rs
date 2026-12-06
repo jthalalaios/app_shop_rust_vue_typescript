@@ -7,6 +7,7 @@
 pub mod connection;
 pub mod events;
 pub mod hub;
+pub mod presence;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

@@ -58,7 +58,6 @@
   "mail.verify.subject": "Verify your email address for {app}",
 
   "orders.idempotency_key_invalid": "Idempotency-Key must be 8-64 characters of [A-Za-z0-9_-].",
-  "orders.in_progress": "This order is already being processed.",
   "orders.invalid_transition": "An order cannot go from {from} to {to}.",
   "orders.only_left": "Only {count} of {name} left in stock.",
   "orders.only_pending_cancellable": "Only pending orders can be cancelled.",
@@ -73,6 +72,7 @@
   "payments.disabled": "Online payment is not available right now.",
   "payments.nothing_to_pay": "There is nothing to pay for this order.",
   "payments.order_not_payable": "Only pending orders can be paid.",
+  "payments.order_expired": "This order was not paid in time and is being cancelled. Please place it again.",
   "payments.processing": "A payment for this order is still being processed. Please try again once it completes.",
   "payments.provider_unavailable": "The payment service did not answer. Nothing was charged twice: please try again in a moment.",
   "payments.rejected": "The payment service refused this payment. Please try again or contact support.",

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import { ordersApi } from '@/api'
 import { ApiError } from '@/api/http'
@@ -9,6 +9,7 @@ import EmptyState from '@/components/EmptyState.vue'
 import PaymentPanel from '@/components/PaymentPanel.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { t } from '@/i18n'
+import * as socket from '@/realtime/socket'
 import { orderStatusLabel } from '@/i18n/labels'
 import { useAuthStore } from '@/stores/auth'
 import { useCurrencyStore } from '@/stores/currency'
@@ -43,6 +44,16 @@ async function load(id: number): Promise<void> {
 }
 
 watch(() => props.id, load, { immediate: true })
+
+// Staff moved it, another tab cancelled it, or it expired unpaid: show it as it is now
+const offUpdated = socket.on('order.updated', (event) => {
+  if (event.order_id === props.id) void load(props.id)
+})
+const offResync = socket.on('system.resync', () => void load(props.id))
+onBeforeUnmount(() => {
+  offUpdated()
+  offResync()
+})
 
 async function cancel(): Promise<void> {
   if (!order.value || !window.confirm(t('order.cancel_confirm'))) return

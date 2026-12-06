@@ -26,6 +26,8 @@ pub struct PaymentsMeta {
     pub provider: Option<&'static str>,
     pub publishable_key: Option<String>,
     pub livemode: bool,
+    /// Minutes an order may stay unpaid before it is cancelled (`null`: never)
+    pub unpaid_order_timeout_minutes: Option<u64>,
 }
 
 pub async fn show(State(state): State<AppState>) -> AppResult<Json<Meta>> {
@@ -40,6 +42,7 @@ pub async fn show(State(state): State<AppState>) -> AppResult<Json<Meta>> {
             provider: state.payments.as_ref().map(|g| g.name()),
             publishable_key: state.payments.as_ref().and_then(|g| g.publishable_key()).map(str::to_owned),
             livemode: state.payments.as_ref().is_some_and(|g| g.livemode()),
+            unpaid_order_timeout_minutes: state.config.payments.unpaid_order_timeout.map(|d| d.as_secs() / 60),
         },
     }))
 }

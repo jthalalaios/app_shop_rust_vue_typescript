@@ -105,6 +105,7 @@ retries, with `Retry-After`). Lists are paginated as
 | `POST /auth/google/link`, `DELETE /auth/google` | signed in |
 | `POST /realtime/ticket`, then `GET /ws?ticket=&lang=` (WebSocket) | signed in |
 | `GET /chat/messages?before=&limit=` | signed in |
+| `GET /chat/presence` (who is online: `administrators`, `operators`, `members`, `total`, `members_truncated`; names and roles only) | signed in |
 | `GET POST /chat/mutes`, `DELETE /chat/mutes/{user_id}` | `chat.moderate` |
 | `GET POST /support/conversations`, `GET /support/conversations/{id}`, `POST .../{id}/close` | signed in (own conversations; staff see all) |
 | `POST /support/conversations/{id}/accept` | `support.manage` |
@@ -117,6 +118,8 @@ Order lifecycle: `pending → paid → shipped → delivered`. An order can be c
 and refunds the order's payment if it was paid online. An order becomes `paid` when its online
 payment succeeds, or when staff mark it paid (manual payment). While a payment is `processing`
 (the bank has not answered), the order cannot be cancelled or marked paid: `409 payments.processing`.
+Every status change, whoever makes it, reaches the customer's open pages as an `order.updated`
+WebSocket event.
 
 ## Online payments
 
@@ -133,7 +136,25 @@ Flow: the customer places an order, then **Pay** on the order page calls
 checkout currency) and returns Stripe's `client_secret`. The browser confirms the payment with
 Stripe. Stripe's webhook, the browser coming back, or the reconciler then read the result from
 Stripe, and the order becomes `paid` in the same transaction as the payment becomes `succeeded`.
-The SPA gets a `payment.updated` WebSocket event and refreshes.
+The SPA gets a `payment.updated` WebSocket event and refreshes. With Stripe, checkout lands on
+the order page with the payment form already open.
+
+**Payment deadline.** With online payment on, an order reserves its stock only until its
+`payment_due_at`, stamped at checkout `ORDER_PAYMENT_TIMEOUT_MINUTES` (default 120) after it was
+placed, and shown on the order page and in the checkout note. Once a minute the reconciler
+cancels pending orders past their deadline and puts their stock back on sale; the customer sees
+it live (`order.updated`). It is careful about money:
+
+- an order whose payment is `processing`, or was opened less than 15 minutes ago (the customer
+  is on the card form or in 3-D Secure), is left alone;
+- an open payment is first read back from the provider, so one that succeeded without a webhook
+  pays its order instead of being voided;
+- the cancellation re-checks all of this under the order lock (`orders::Actor::System`), so a
+  payment landing at the same moment always wins, and is refunded if it lands after.
+
+Past the deadline the API opens no new payment (`409 payments.order_expired`). Orders placed
+while payment was collected on delivery (`payment_due_at` NULL) are never auto-cancelled, and
+changing the setting later never moves an existing order's deadline. `0` turns it off.
 
 Tables: `payments` (the ledger: one row per attempt, statuses `pending`, `requires_action`,
 `processing`, `succeeded`, `failed`, `cancelled`, `refunded`), `payment_events` (every verified
@@ -157,6 +178,10 @@ Guarantees:
 - **Nothing is left behind.** A reconciler (one replica per minute) retries owed refunds and
   cancellations, re-reads payments no webhook confirmed within 10 minutes, and finishes payments
   whose creation timed out.
+- **Nothing is created just to be cancelled.** A payment whose creation at the provider failed
+  and whose order closed meanwhile is voided locally (`failed`, code `order_closed`) instead of
+  being created at the provider first: with an instant provider that would have charged and then
+  refunded the customer.
 - No HTTP call to Stripe is ever made while a database lock is held.
 
 Stripe setup (test mode):
@@ -324,9 +349,10 @@ use a transactional provider (SES, Postmark, Mailgun): only the `MAIL_*` values 
   `support.join/leave {conversation_id}`, `ping`. Each carries a `ref`, and the server answers
   `ack {ref, data}` or `error {ref, status, error: {message, code, retry_after?}}`, so the SPA
   shows the reason.
-- **Server events**: `hello`, `chat.message`, `chat.muted`, `chat.unmuted`, `support.requested`
-  (staff only), `support.accepted`, `support.message`, `support.closed`, `session.revoked`,
-  `session.changed`, `system.resync`.
+- **Server events**: `hello`, `chat.message`, `chat.muted`, `chat.unmuted`, `presence.joined
+  {id, name, role}`, `presence.left {id}`, `support.requested` (staff only), `support.accepted`,
+  `support.message`, `support.closed`, `order.updated {order_id, status}`, `payment.updated`,
+  `currencies.updated`, `session.revoked`, `session.changed`, `system.resync`.
 - **Close codes**: 4001 means the session ended (sign out, password change, account disabled).
   4002 means the role changed (reconnect to get the new permissions). 1013 means the client was
   too slow (reconnect).
@@ -335,6 +361,15 @@ use a transactional provider (SES, Postmark, Mailgun): only the `MAIL_*` values 
 - **Community chat**: each user may post one message per `CHAT_COOLDOWN_SECONDS` (default 10),
   enforced with Redis `SET NX EX` across all replicas and tabs. Muted users get a live notice and
   cannot post. Mutes can be timed or permanent.
+- **Who is online**: the chat page lists everyone signed in with the app open, grouped into
+  Administrators, Operators and Members, with live joins and leaves. Only names and roles are
+  shared, never emails. Each replica heartbeats its own users into Redis every 20 s (`ZSET
+  shop:presence` of user ids by last heartbeat, a per-user hash of the replicas holding them, and
+  a profile key); every key expires by itself, so a crashed replica's users drop out within 60 s.
+  `presence.left` is sent only when no replica holds the user anymore, so closing one of two tabs
+  does not flicker. Events from different replicas can race, so the panel re-reads
+  `GET /chat/presence` every minute while it is on screen and after any reconnect. Snapshots list
+  all staff and up to 500 members (`members_truncated` beyond, with an exact `total`).
 - **Support**: a customer opens a conversation about one of their own orders. An order has at
   most one open conversation, enforced by a unique index. Every online operator sees it in the
   queue and gets a toast and an optional desktop notification. Accepting is a single conditional
@@ -348,7 +383,9 @@ use a transactional provider (SES, Postmark, Mailgun): only the `MAIL_*` values 
   never waits on a lock forever.
 - A customer's checkouts are serialised by a transaction-scoped advisory lock on the user, and
   an `Idempotency-Key` is unique per user in the database, so a retried checkout returns the
-  first order even when Redis is down.
+  first order even when Redis is down. Redis only caches finished checkouts (key → order id, 24
+  h) so replays skip the database; it never holds an "in progress" claim, which a request killed
+  mid-flight (client gone, pod restarted) would leave behind, refusing every retry for a day.
 - Every transaction locks in the same order: orders, then payments, then products.
 - Checkout and status changes lock product rows `FOR UPDATE` in ascending id order (no
   deadlocks), re-check stock under the lock, and run in one transaction. Deadlocks,

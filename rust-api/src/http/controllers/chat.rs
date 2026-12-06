@@ -13,7 +13,7 @@ use crate::{
     },
     models::chat::{ChatMessage, Mute, MuteListItem},
     policies::Permission,
-    services::chat,
+    services::{chat, realtime::presence::PresenceSnapshot},
     state::AppState,
     support::{
         errors::AppResult,
@@ -65,6 +65,11 @@ pub async fn history(
             can_moderate: user.role.can(Permission::ChatModerate),
         },
     }))
+}
+
+/// Who is online now, grouped into administrators, operators and members. Names and roles only.
+pub async fn presence(State(state): State<AppState>, _user: AuthUser) -> AppResult<Json<PresenceSnapshot>> {
+    Ok(Json(state.hub.presence().snapshot().await?))
 }
 
 pub async fn mutes(State(state): State<AppState>) -> AppResult<Json<Vec<MuteListItem>>> {

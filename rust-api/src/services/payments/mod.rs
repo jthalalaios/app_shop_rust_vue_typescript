@@ -40,7 +40,10 @@ use crate::{
         order::OrderStatus,
         payment::{NewPayment, Payment, PaymentState, PaymentStatus},
     },
-    services::realtime::events::{Event, Topic},
+    services::{
+        orders,
+        realtime::events::{Event, Topic},
+    },
     state::AppState,
     support::{
         db,
@@ -72,11 +75,14 @@ struct PayableOrder {
     currency: String,
     currency_minor_unit: i16,
     currency_total_minor: i64,
+    /// Past its payment deadline: no new payment (the expiry sweep is about to cancel it)
+    overdue: bool,
 }
 
 macro_rules! payable_order {
     () => {
-        "SELECT user_id, status, currency::text AS currency, currency_minor_unit, currency_total_minor
+        "SELECT user_id, status, currency::text AS currency, currency_minor_unit, currency_total_minor,
+                COALESCE(payment_due_at < now(), FALSE) AS overdue
            FROM orders WHERE id = $1"
     };
 }
@@ -94,6 +100,9 @@ impl PayableOrder {
         }
         if self.currency_total_minor <= 0 {
             return Err(AppError::conflict("payments.nothing_to_pay"));
+        }
+        if self.overdue {
+            return Err(AppError::conflict("payments.order_expired"));
         }
         Ok(())
     }
@@ -245,7 +254,15 @@ pub async fn reconcile(state: &AppState, gateway: &Gateway, mut payment: Payment
     if payment.status().is_open() || payment.refund_due {
         let snapshot = match payment.provider_payment_id.clone() {
             Some(id) => gateway.retrieve_payment(&id).await,
-            None => create_at_provider(state, gateway, &payment).await,
+            None => {
+                // Never reached the provider (its create call failed). If the order can no longer
+                // be paid, do not create it now just to cancel it (an instant provider would
+                // even charge it): void it here.
+                if let Some(voided) = void_if_unpayable(state, &payment).await? {
+                    return Ok((voided, None));
+                }
+                create_at_provider(state, gateway, &payment).await
+            }
         };
         let snapshot = match snapshot {
             Ok(snapshot) => snapshot,
@@ -459,6 +476,58 @@ async fn apply_once(state: &AppState, payment_id: i64, snapshot: &ProviderPaymen
 }
 
 /// The provider refused to create the payment: it failed for good (a new one may be started)
+/// `failure_code` of a payment voided before it reached the provider
+const VOIDED_CODE: &str = "order_closed";
+
+/// Fails, locally, a payment that never reached the provider when its order is no longer
+/// pending; `None` when it may still go ahead. A create whose answer was lost may have left an
+/// unconfirmed intent at the provider: harmless, as only the client secret nobody received could
+/// confirm it. Should the order be cancelled right after this check, the create goes ahead and
+/// the settlement steps cancel (or refund) it: the outcome stays right, just less cheaply.
+async fn void_if_unpayable(state: &AppState, payment: &Payment) -> AppResult<Option<Payment>> {
+    let voided = db::retry("payments.void", || async {
+        let mut tx = db::begin(&state.db).await?;
+        // Lock order: orders -> payments
+        let order_status: String = sqlx::query_scalar("SELECT status FROM orders WHERE id = $1 FOR UPDATE")
+            .bind(payment.order_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        let Some(locked) = Payment::lock(&mut tx, payment.id).await? else { return Ok(None) };
+        if order_status == OrderStatus::Pending.as_str()
+            || locked.provider_payment_id.is_some()
+            || locked.status() != PaymentStatus::Pending
+        {
+            return Ok(None);
+        }
+        let saved = Payment::save_state(
+            &mut tx,
+            payment.id,
+            // `failed`, not `cancelled`: the database keeps `cancelled` for payments that existed
+            // at the provider (`payments_provider_id_present`)
+            &PaymentState {
+                status: PaymentStatus::Failed,
+                provider_payment_id: None,
+                amount_refunded_minor: 0,
+                refund_due: false,
+                failure_code: Some(VOIDED_CODE),
+                failure_message: Some("The order was closed before the payment reached the provider."),
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(Some((saved, order_status)))
+    })
+    .await?;
+    let Some((payment, order_status)) = voided else { return Ok(None) };
+    tracing::info!(payment_id = payment.id, order_id = payment.order_id, "payment voided before reaching the provider");
+    if let Some(order_status) = OrderStatus::parse(&order_status) {
+        let event =
+            Event::PaymentUpdated { order_id: payment.order_id, payment_id: payment.id, status: payment.status(), order_status };
+        state.hub.publish(&Topic::User(payment.user_id), &event).await;
+    }
+    Ok(Some(payment))
+}
+
 async fn mark_failed(state: &AppState, payment: &Payment, code: &str, message: &str) -> AppResult<()> {
     let mut tx = db::begin(&state.db).await?;
     // One row lock and nothing else: cannot deadlock with the orders -> payments order
@@ -626,6 +695,9 @@ pub fn spawn_reconciler(state: &AppState) {
 }
 
 async fn reconcile_round(state: &AppState, gateway: &Gateway) -> AppResult<()> {
+    if let Err(e) = expire_unpaid_orders(state, gateway).await {
+        tracing::warn!(error = %e, "unpaid order expiry failed; retried next round");
+    }
     let provider = gateway.name();
     let mut ids = Payment::needing_settlement(&state.db, provider, SETTLE_GRACE.as_secs_f64(), RECONCILE_BATCH).await?;
     ids.extend(
@@ -651,6 +723,65 @@ async fn reconcile_round(state: &AppState, gateway: &Gateway) -> AppResult<()> {
         }
     }
     tracing::info!(settled, failed, "payment reconciliation round");
+    Ok(())
+}
+
+/// Cancels pending orders left unpaid past their deadline, releasing their stock. An order
+/// whose payment is processing, or was opened in the last few minutes, is left alone; an open
+/// payment is first read back from the provider, so one that succeeded without us hearing of it
+/// pays the order instead of being voided. Each cancellation re-checks all of this under the
+/// order's lock (`Actor::System`), so a payment landing meanwhile always wins.
+async fn expire_unpaid_orders(state: &AppState, gateway: &Gateway) -> AppResult<()> {
+    let due: Vec<(i64, Option<i64>, Option<String>)> = sqlx::query_as(
+        "SELECT o.id, p.id, p.provider
+           FROM orders o
+           LEFT JOIN payments p
+                  ON p.order_id = o.id AND p.status IN ('pending', 'requires_action', 'processing')
+          WHERE o.status = 'pending' AND o.payment_due_at IS NOT NULL AND o.payment_due_at < now()
+            AND (p.id IS NULL OR (p.status <> 'processing' AND p.created_at < now() - make_interval(secs => $1)))
+          ORDER BY o.payment_due_at
+          LIMIT $2",
+    )
+    .bind(orders::ACTIVE_PAYMENT_GRACE.as_secs_f64())
+    .bind(RECONCILE_BATCH)
+    .fetch_all(&state.db)
+    .await?;
+    if due.is_empty() {
+        return Ok(());
+    }
+
+    let (mut cancelled, mut spared) = (0u32, 0u32);
+    for (order_id, payment_id, provider) in due {
+        if let (Some(payment_id), Some(provider)) = (payment_id, provider)
+            && provider == gateway.name()
+        {
+            let synced = async {
+                let payment = Payment::find(&state.db, payment_id).await?.ok_or(AppError::NotFound)?;
+                reconcile(state, gateway, payment).await
+            }
+            .await;
+            if let Err(e) = synced {
+                // Unknown outcome: never cancel an order whose payment might have gone through
+                tracing::warn!(order_id, payment_id, error = %e, "unpaid order kept: its payment could not be checked");
+                spared += 1;
+                continue;
+            }
+        }
+        match orders::transition(state, order_id, OrderStatus::Cancelled, orders::Actor::System).await {
+            Ok(done) => {
+                crate::http::controllers::orders::forget_products(state, &done.restored).await;
+                tracing::info!(order_id, user_id = done.owner_id, "unpaid order cancelled after its payment deadline");
+                cancelled += 1;
+            }
+            // Paid, cancelled or being paid since it was picked: nothing to do
+            Err(AppError::Conflict(_)) => spared += 1,
+            Err(e) => {
+                tracing::warn!(order_id, error = %e, "unpaid order expiry failed; retried next round");
+                spared += 1;
+            }
+        }
+    }
+    tracing::info!(cancelled, spared, "unpaid order expiry round");
     Ok(())
 }
 

@@ -7,6 +7,7 @@ import { ApiError } from '@/api/http'
 import EmptyState from '@/components/EmptyState.vue'
 import RateNote from '@/components/RateNote.vue'
 import { t } from '@/i18n'
+import { formatDuration } from '@/utils/format'
 import { currencyName } from '@/i18n/labels'
 import { useAuthStore } from '@/stores/auth'
 import { useCartStore } from '@/stores/cart'
@@ -18,6 +19,14 @@ const auth = useAuthStore()
 const toast = useToastStore()
 const currency = useCurrencyStore()
 const router = useRouter()
+
+/** How the customer pays: on delivery, or online on the order page (maybe against a deadline) */
+const paymentNote = computed(() => {
+  const payments = currency.meta?.payments
+  if (!payments?.enabled) return t('checkout.payment_note')
+  const minutes = payments.unpaid_order_timeout_minutes
+  return minutes ? t('checkout.payment_note_deadline', { duration: formatDuration(minutes * 60) }) : t('checkout.payment_note_online')
+})
 
 /** The payment currency is the display currency: what the customer sees is what is charged */
 const payIn = computed({
@@ -69,7 +78,8 @@ async function placeOrder(): Promise<void> {
     )
     cart.clear()
     toast.success(t('checkout.placed', { id: order.id }))
-    void router.replace({ name: 'order', params: { id: order.id } })
+    // `pay`: the order page opens the payment form straight away
+    void router.replace({ name: 'order', params: { id: order.id }, query: currency.meta?.payments.enabled ? { pay: '1' } : {} })
   } catch (err) {
     if (err instanceof ApiError && err.code === 'currency.rate_changed') {
       // The hourly refresh landed between showing the total and placing the order: show the new
@@ -163,7 +173,7 @@ const first = (field: string) => errors.value[field]?.[0]
           <button class="btn btn-primary btn-lg btn-block" type="submit" :disabled="submitting">
             {{ submitting ? $t('checkout.placing') : $t('checkout.place_order') }}
           </button>
-          <p class="muted small">{{ $t('checkout.payment_note') }}</p>
+          <p class="muted small">{{ paymentNote }}</p>
           <RouterLink to="/cart" class="small">{{ $t('checkout.back_to_cart') }}</RouterLink>
         </div>
       </aside>

@@ -30,8 +30,9 @@ use tokio::{
 };
 
 use super::{
-    events::{Control, Topic},
+    events::{Control, Event, Topic},
     hub::{ConnHandle, Delivery, Hub, Registration},
+    presence::OnlineUser,
 };
 use crate::{
     http::{
@@ -174,8 +175,16 @@ pub async fn run(state: AppState, socket: WebSocket, user: AuthUser) {
     let mut session =
         Session { state, hub: hub.clone(), user, conn_id: id, handle, joined: HashSet::new(), sink, budget: Budget::new() };
 
+    let me = OnlineUser { id: session.user.id, name: session.user.name.clone(), role: session.user.role };
+    if hub.presence().connected(me.clone()).await {
+        hub.publish(&Topic::Global, &Event::PresenceJoined { id: me.id, name: me.name, role: me.role }).await;
+    }
+
     let exit = session.serve(stream, rx, kicked).await;
     hub.disconnect(session.conn_id, session.joined.iter());
+    if hub.presence().disconnected(session.user.id).await {
+        hub.publish(&Topic::Global, &Event::PresenceLeft { id: session.user.id }).await;
+    }
     tracing::debug!(user_id = session.user.id, code = exit.0, reason = exit.1, "websocket closed");
     let close = Message::Close(Some(CloseFrame { code: exit.0, reason: Utf8Bytes::from_static(exit.1) }));
     let _ = tokio::time::timeout(SEND_TIMEOUT, session.sink.send(close)).await;

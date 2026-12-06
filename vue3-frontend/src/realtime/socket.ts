@@ -13,7 +13,7 @@ import { ref } from 'vue'
 
 import { realtimeApi } from '@/api'
 import { API_BASE, ApiError } from '@/api/http'
-import type { ChatMessage, Conversation, OrderStatus, PaymentStatus, Role, SupportMessage } from '@/api/types'
+import type { ChatMessage, Conversation, OnlineUser, OrderStatus, PaymentStatus, Role, SupportMessage } from '@/api/types'
 import type { Permission } from '@/auth/permissions'
 import { locale, t } from '@/i18n'
 
@@ -40,6 +40,12 @@ export interface EventMap {
   'system.resync': Record<string, never>
   /** The hourly job (or an administrator) changed rates or offered currencies */
   'currencies.updated': Record<string, never>
+  /** Someone came online (or reconnected with a new name or role) */
+  'presence.joined': OnlineUser
+  /** Someone's last open tab closed */
+  'presence.left': { id: number }
+  /** One of this user's orders changed status (staff, another tab, or cancelled unpaid) */
+  'order.updated': { order_id: number; status: OrderStatus }
   /** One of this user's payments moved (paid, declined, refunded) */
   'payment.updated': { order_id: number; payment_id: number; status: PaymentStatus; order_status: OrderStatus }
 }

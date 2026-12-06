@@ -69,6 +69,8 @@ x-api-env: &api-env
   STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY:-}
   STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
   STRIPE_API_VERSION: ${STRIPE_API_VERSION:-}
+  # Unpaid orders are cancelled (stock released) this many minutes after checkout; 0 = never
+  ORDER_PAYMENT_TIMEOUT_MINUTES: ${ORDER_PAYMENT_TIMEOUT_MINUTES:-120}
 
 services:
   api:

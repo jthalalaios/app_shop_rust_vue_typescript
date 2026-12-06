@@ -1,12 +1,14 @@
 <script setup lang="ts">
 // The global community chat. One message every N seconds per user (server enforced, shown as a
-// countdown here); moderators can mute people right from a message.
+// countdown here); moderators can mute people right from a message. Beside the room, who is
+// online now, grouped into administrators, operators and members.
 import { computed, onMounted, ref } from 'vue'
 
 import type { Role } from '@/api/types'
 import Composer from '@/components/chat/Composer.vue'
 import MessageList from '@/components/chat/MessageList.vue'
 import MuteDialog from '@/components/chat/MuteDialog.vue'
+import OnlinePanel from '@/components/chat/OnlinePanel.vue'
 import type { ChatLine } from '@/components/chat/types'
 import { t } from '@/i18n'
 import { useAuthStore } from '@/stores/auth'
@@ -88,45 +90,74 @@ async function loadOlder(): Promise<void> {
       {{ chat.error }} <button class="btn btn-sm" type="button" @click="chat.load()">{{ $t('common.retry') }}</button>
     </p>
 
-    <section class="card room">
-      <div v-if="chat.loading && !chat.loaded" class="skeleton loading" />
-      <MessageList v-else :messages="lines" :empty-text="$t('chat.empty')" :label="$t('chat.title')">
-        <template #before>
-          <button v-if="chat.hasMore" class="btn btn-ghost btn-sm older" type="button" :disabled="chat.loadingOlder" @click="loadOlder">
-            {{ $t('common.load_more') }}
-          </button>
-        </template>
-        <template #actions="{ message }">
-          <button
-            v-if="canMute(message.userId, message.role)"
-            class="btn btn-ghost btn-sm mute"
-            type="button"
-            @click="muteTarget = { id: message.userId, name: message.author }"
-          >
-            {{ $t('chat.mute') }}
-          </button>
-        </template>
-      </MessageList>
+    <div class="chat-layout">
+      <section class="card room">
+        <div v-if="chat.loading && !chat.loaded" class="skeleton loading" />
+        <MessageList v-else :messages="lines" :empty-text="$t('chat.empty')" :label="$t('chat.title')">
+          <template #before>
+            <button v-if="chat.hasMore" class="btn btn-ghost btn-sm older" type="button" :disabled="chat.loadingOlder" @click="loadOlder">
+              {{ $t('common.load_more') }}
+            </button>
+          </template>
+          <template #actions="{ message }">
+            <button
+              v-if="canMute(message.userId, message.role)"
+              class="btn btn-ghost btn-sm mute"
+              type="button"
+              @click="muteTarget = { id: message.userId, name: message.author }"
+            >
+              {{ $t('chat.mute') }}
+            </button>
+          </template>
+        </MessageList>
 
-      <div v-if="muteNotice" class="alert muted-banner" role="status">
-        {{ muteNotice }}
-        <template v-if="chat.me?.mute_reason"> {{ $t('chat.muted_reason', { reason: chat.me.mute_reason }) }}</template>
-      </div>
-      <Composer
-        :send="chat.send"
-        :max-length="MAX_CHARS"
-        :placeholder="$t('chat.placeholder')"
-        :label="$t('chat.message_label')"
-        :blocked-reason="blockedReason"
-        :disabled="chat.muted"
-      />
-    </section>
+        <div v-if="muteNotice" class="alert muted-banner" role="status">
+          {{ muteNotice }}
+          <template v-if="chat.me?.mute_reason"> {{ $t('chat.muted_reason', { reason: chat.me.mute_reason }) }}</template>
+        </div>
+        <Composer
+          :send="chat.send"
+          :max-length="MAX_CHARS"
+          :placeholder="$t('chat.placeholder')"
+          :label="$t('chat.message_label')"
+          :blocked-reason="blockedReason"
+          :disabled="chat.muted"
+        />
+      </section>
+
+      <OnlinePanel class="people-panel" />
+    </div>
 
     <MuteDialog :target="muteTarget" @close="muteTarget = null" />
   </div>
 </template>
 
 <style scoped>
+.chat-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  gap: 20px;
+  align-items: stretch;
+}
+
+.people-panel {
+  height: min(70vh, 720px);
+  min-height: 420px;
+}
+
+/* Narrow screens: the room first, a short scrollable list under it */
+@media (max-width: 900px) {
+  .chat-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .people-panel {
+    height: auto;
+    min-height: 0;
+    max-height: 320px;
+  }
+}
+
 .room {
   display: flex;
   flex-direction: column;

@@ -65,6 +65,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/orders/{id}/payment", get(payments::show).post(payments::store))
         .route("/realtime/ticket", post(realtime::ticket))
         .route("/chat/messages", get(chat::history))
+        .route("/chat/presence", get(chat::presence))
         .route("/support/conversations", get(support::index).post(support::store))
         .route("/support/conversations/{id}", get(support::show))
         .route("/support/conversations/{id}/close", post(support::close));

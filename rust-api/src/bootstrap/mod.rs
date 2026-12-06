@@ -284,6 +284,7 @@ pub async fn serve(config: Config) -> Result<()> {
     spawn_maintenance(&state);
     mail::spawn_worker(&state);
     state.hub.spawn_subscriber();
+    state.hub.presence().spawn_heartbeat();
     exchange_rates::spawn_scheduler(&state);
     payments::spawn_reconciler(&state);
 

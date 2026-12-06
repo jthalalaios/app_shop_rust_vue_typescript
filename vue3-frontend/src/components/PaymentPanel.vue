@@ -49,8 +49,13 @@ const canPay = computed(
     isOwner.value &&
     props.order.status === 'pending' &&
     settings.value?.enabled === true &&
-    (payment.value === null || awaitingCustomer.value || ['failed', 'cancelled', 'refunded'].includes(payment.value.status)),
+    (payment.value === null || awaitingCustomer.value || ['failed', 'cancelled', 'refunded'].includes(payment.value.status)) &&
+    // Past the deadline only a payment already under way may finish
+    (!overdue.value || awaitingCustomer.value),
 )
+/** The order's payment deadline, while it still applies */
+const dueAt = computed(() => (props.order.status === 'pending' && payment.value?.status !== 'processing' ? props.order.payment_due_at : null))
+const overdue = computed(() => dueAt.value !== null && new Date(dueAt.value).getTime() <= Date.now())
 const visible = computed(() => loaded.value && (payment.value !== null || (isOwner.value && props.order.status === 'pending')))
 
 const BADGES: Record<PaymentStatus, string> = {
@@ -185,7 +190,12 @@ onMounted(async () => {
     if (isOwner.value) await start()
     return
   }
+  // Fresh from checkout: open Stripe's form right away. Never with the instant (fake) provider,
+  // where starting *is* paying: that must stay an explicit click.
+  const fromCheckout = route.query.pay === '1'
+  if (fromCheckout) await router.replace({ query: {} })
   await load()
+  if (fromCheckout && canPay.value && settings.value?.provider === 'stripe') await start()
 })
 
 onBeforeUnmount(() => {
@@ -220,6 +230,7 @@ watch(
         </p>
         <p v-else-if="payment.status === 'processing'" class="muted">{{ $t('payment.processing') }}</p>
         <p v-else-if="payment.status === 'requires_action'" class="muted">{{ $t('payment.requires_action') }}</p>
+        <p v-else-if="payment.status === 'failed' && payment.failure_code === 'order_closed'" class="muted">{{ $t('payment.voided') }}</p>
         <p v-else-if="payment.status === 'failed'" class="muted">{{ $t('payment.failed') }}</p>
         <p v-else-if="payment.status === 'cancelled'" class="muted">{{ $t('payment.cancelled') }}</p>
 
@@ -238,6 +249,8 @@ watch(
       </template>
 
       <p v-if="isOwner && order.status === 'pending' && settings?.enabled === false" class="muted">{{ $t('payment.disabled') }}</p>
+      <p v-else-if="isOwner && dueAt && overdue && !awaitingCustomer" class="alert" role="status">{{ $t('payment.expired') }}</p>
+      <p v-else-if="isOwner && dueAt" class="muted">{{ $t('payment.due', { date: formatDateTime(dueAt) }) }}</p>
 
       <div v-show="formOpen" ref="mountEl" class="stripe-form" />
       <p v-if="error" class="field-error" role="alert">{{ error }}</p>

@@ -3,11 +3,14 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::models::{
-    chat::ChatMessage,
-    order::OrderStatus,
-    payment::PaymentStatus,
-    support::{Conversation, SupportMessage},
+use crate::{
+    models::{
+        chat::ChatMessage,
+        order::OrderStatus,
+        payment::PaymentStatus,
+        support::{Conversation, SupportMessage},
+    },
+    policies::Role,
 };
 
 /// Where an event goes. Each connection subscribes to a handful of topics.
@@ -58,12 +61,22 @@ pub enum Event {
     /// Role or status changed: connections re-authenticate to pick up new permissions
     #[serde(rename = "session.changed")]
     SessionChanged {},
+    /// One of this user's orders changed status (staff, the customer elsewhere, or the shop
+    /// cancelling it unpaid): open order pages refresh
+    #[serde(rename = "order.updated")]
+    OrderUpdated { order_id: i64, status: OrderStatus },
     /// A payment of this user moved (paid, declined, refunded): the order page refreshes
     #[serde(rename = "payment.updated")]
     PaymentUpdated { order_id: i64, payment_id: i64, status: PaymentStatus, order_status: OrderStatus },
     /// Exchange rates or offered currencies changed: clients reload `/currencies`
     #[serde(rename = "currencies.updated")]
     CurrenciesUpdated {},
+    /// Someone came online (first connection), or reconnected with a new name or role
+    #[serde(rename = "presence.joined")]
+    PresenceJoined { id: i64, name: String, role: Role },
+    /// Someone's last connection closed, on every replica
+    #[serde(rename = "presence.left")]
+    PresenceLeft { id: i64 },
     /// Events may have been missed (the cross-replica bus reconnected): refetch state
     #[serde(rename = "system.resync")]
     Resync {},

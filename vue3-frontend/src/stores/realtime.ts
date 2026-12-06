@@ -12,6 +12,7 @@ import * as socket from '@/realtime/socket'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
 import { useCurrencyStore } from '@/stores/currency'
+import { usePresenceStore } from '@/stores/presence'
 import { useSupportStore } from '@/stores/support'
 
 export const useRealtimeStore = defineStore('realtime', () => {
@@ -28,6 +29,7 @@ export const useRealtimeStore = defineStore('realtime', () => {
     const auth = useAuthStore()
     const currency = useCurrencyStore()
     const chat = useChatStore()
+    const presence = usePresenceStore()
     const support = useSupportStore()
 
     // Prices follow the rate checkout will charge (guests reload on the currency store's timer)
@@ -35,6 +37,7 @@ export const useRealtimeStore = defineStore('realtime', () => {
     socket.on('system.resync', () => void currency.refresh())
 
     chat.bind()
+    presence.bind()
     support.bind()
 
     // Server-sent messages follow the connection's language
@@ -59,6 +62,7 @@ export const useRealtimeStore = defineStore('realtime', () => {
         } else {
           socket.stop()
           chat.reset()
+          presence.reset()
           support.reset()
         }
       },
