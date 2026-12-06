@@ -18,6 +18,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4"
 hex = "0.4"
+# Webhook signatures (Stripe-Signature: HMAC-SHA256), constant-time verification
+hmac = "0.13"
 # SMTP (Gmail or any provider) for transactional email: rustls with ring, like everything else
 lettre = { version = "0.11.25", default-features = false, features = ["builder", "smtp-transport", "pool", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
 redis = { version = "1.8", default-features = false, features = ["tokio-comp", "connection-manager", "aio", "tokio-rustls-comp", "tls-rustls-webpki-roots"] }

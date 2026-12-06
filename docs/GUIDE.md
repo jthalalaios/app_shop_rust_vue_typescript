@@ -89,13 +89,17 @@ retries, with `Retry-After`). Lists are paginated as
 | `GET /auth/me`, `GET /auth/profile`, `PUT /auth/password` | signed in |
 | `POST /auth/logout`, `POST /auth/logout-all` | signed in |
 | `GET /orders`, `POST /orders` (supports `Idempotency-Key`; optional `currency` and `expected_rate`, 409 `currency.rate_changed` if the rate moved), `GET /orders/{id}`, `POST /orders/{id}/cancel` | `orders.view_own` / `orders.create` |
+| `POST /orders/{id}/payment` (start or resume paying; 201 new / 200 existing, with `client_secret` while the customer has to act), `GET /orders/{id}/payment` (latest payment) | `orders.create` (own orders) / owner or staff |
+| `POST /payments/webhooks/{provider}` (signed by the provider; only the configured provider exists) | public, signature-authenticated |
+| `GET /admin/payments` (`status`, `provider`, `order_id`, `user_id`, `refund_due`) | `orders.view_all` |
+| `POST /admin/payments/{id}/sync` (read from the provider now, settle refunds / cancellations) | `orders.update_status` |
 | `GET POST /admin/products`, `GET PUT DELETE /admin/products/{id}` | `catalog.manage` |
 | `GET POST /admin/categories`, `PUT DELETE /admin/categories/{id}` | `catalog.manage` |
 | `GET /admin/orders`, `GET /admin/orders/{id}` | `orders.view_all` |
 | `PATCH /admin/orders/{id}/status` | `orders.update_status` |
 | `GET /admin/dashboard` | `dashboard.view` |
 | `GET /admin/users`, `PATCH /admin/users/{id}` | `users.view` / `users.manage` |
-| `GET /meta` (base currency, locales, whether Google sign-in is on), `GET /currencies` | public |
+| `GET /meta` (base currency, locales, whether Google sign-in is on, payment provider and its publishable key), `GET /currencies` | public |
 | `PATCH /auth/preferences` (`locale`, `currency`) | signed in |
 | `GET /auth/google/redirect`, `GET /auth/google/callback`, `POST /auth/google/exchange` | guest (browser redirects) |
 | `POST /auth/google/link`, `DELETE /auth/google` | signed in |
@@ -109,9 +113,65 @@ retries, with `Retry-After`). Lists are paginated as
 `GET /api/health` (liveness) and `GET /api/ready` (PostgreSQL + Redis) are probe endpoints.
 
 Order lifecycle: `pending → paid → shipped → delivered`. An order can be cancelled while it is
-`pending` (by its customer or by staff) or `paid` (by staff only). Cancelling restores the stock.
-Payments are **not integrated**: orders start as `pending` (pay on delivery / manual
-confirmation) and staff mark them `paid`.
+`pending` (by its customer or by staff) or `paid` (by staff only). Cancelling restores the stock,
+and refunds the order's payment if it was paid online. An order becomes `paid` when its online
+payment succeeds, or when staff mark it paid (manual payment). While a payment is `processing`
+(the bank has not answered), the order cannot be cancelled or marked paid: `409 payments.processing`.
+
+## Online payments
+
+Payments go through a pluggable provider, chosen with `PAYMENT_PROVIDER`:
+
+| Provider | What it does |
+|---|---|
+| `stripe` | Stripe PaymentIntents with automatic payment methods (cards, 3-D Secure, wallets). Card data stays in Stripe's iframes (Stripe.js Payment Element). |
+| `fake` | Every payment succeeds at once and no money moves. For development and demos; refused in production. Docker Compose uses it by default. |
+| `none` | Online payment is off. Orders stay `pending` until staff mark them paid. |
+
+Flow: the customer places an order, then **Pay** on the order page calls
+`POST /orders/{id}/payment`. The API opens one payment for the order's exact total (in its
+checkout currency) and returns Stripe's `client_secret`. The browser confirms the payment with
+Stripe. Stripe's webhook, the browser coming back, or the reconciler then read the result from
+Stripe, and the order becomes `paid` in the same transaction as the payment becomes `succeeded`.
+The SPA gets a `payment.updated` WebSocket event and refreshes.
+
+Tables: `payments` (the ledger: one row per attempt, statuses `pending`, `requires_action`,
+`processing`, `succeeded`, `failed`, `cancelled`, `refunded`), `payment_events` (every verified
+webhook with its redelivery count, kept 90 days), and `users.stripe_customer_id` (the account's
+Stripe Customer, created at its first payment).
+
+Guarantees:
+
+- **No double charge.** At most one live payment per order (a unique index in PostgreSQL), the
+  order row is locked while a payment opens, and every Stripe write carries an idempotency key
+  derived from the payment. Repeating `POST /orders/{id}/payment` (double click, second tab,
+  retry after a timeout) returns the same payment.
+- **The provider is the source of truth.** A webhook only says that something changed. The API
+  reads the PaymentIntent from Stripe and applies it under the order and payment locks, moving
+  the payment only forward. Late, duplicated or out-of-order events are harmless, and a forged
+  event cannot mark anything paid. Webhooks are verified (HMAC-SHA256 signature, constant-time
+  comparison, 5-minute replay window), and test-mode events never touch a live shop.
+- **Money that cannot pay its order goes back.** A payment that succeeds for an order that was
+  cancelled or paid another way meanwhile, or for a different amount, is flagged `refund_due`
+  and refunded. Open payments of orders that can no longer be paid are cancelled at Stripe.
+- **Nothing is left behind.** A reconciler (one replica per minute) retries owed refunds and
+  cancellations, re-reads payments no webhook confirmed within 10 minutes, and finishes payments
+  whose creation timed out.
+- No HTTP call to Stripe is ever made while a database lock is held.
+
+Stripe setup (test mode):
+
+1. Dashboard → Developers → API keys: put `sk_test_...` in `STRIPE_SECRET_KEY` and
+   `pk_test_...` in `STRIPE_PUBLISHABLE_KEY`, and set `PAYMENT_PROVIDER=stripe`.
+2. Webhooks: locally run
+   `stripe listen --forward-to localhost:8080/api/v1/payments/webhooks/stripe` and put the
+   `whsec_...` it prints in `STRIPE_WEBHOOK_SECRET`. In production, add the endpoint
+   `<APP_URL>/api/v1/payments/webhooks/stripe` with the events `payment_intent.*` and
+   `charge.refunded`.
+3. `docker compose up -d api`, then pay an order with the card `4242 4242 4242 4242`.
+
+The API refuses to start with test keys in production or live keys in development, and the
+production CSP (`deploy/docker/frontend-nginx.conf`) allows Stripe.js.
 
 ## Languages (English, Greek)
 
@@ -286,6 +346,10 @@ use a transactional provider (SES, Postmark, Mailgun): only the `MAIL_*` values 
 
 - Every transaction starts with `lock_timeout = 3s` and `statement_timeout = 10s`, so a request
   never waits on a lock forever.
+- A customer's checkouts are serialised by a transaction-scoped advisory lock on the user, and
+  an `Idempotency-Key` is unique per user in the database, so a retried checkout returns the
+  first order even when Redis is down.
+- Every transaction locks in the same order: orders, then payments, then products.
 - Checkout and status changes lock product rows `FOR UPDATE` in ascending id order (no
   deadlocks), re-check stock under the lock, and run in one transaction. Deadlocks,
   serialization failures and lock timeouts are retried 3 times with backoff. If they still fail,

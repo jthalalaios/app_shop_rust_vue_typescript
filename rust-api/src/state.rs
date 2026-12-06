@@ -6,7 +6,9 @@ use sqlx::PgPool;
 
 use crate::{
     config::Config,
-    services::{cache::Cache, mail::Mail, passwords::Passwords, rate_limiter::RateLimiter, realtime::hub::Hub},
+    services::{
+        cache::Cache, mail::Mail, passwords::Passwords, payments::Gateway, rate_limiter::RateLimiter, realtime::hub::Hub,
+    },
 };
 
 #[derive(Clone)]
@@ -22,4 +24,6 @@ pub struct AppState {
     pub http: reqwest::Client,
     /// Email theme and the outbox worker's wake-up signal
     pub mail: Mail,
+    /// The payment service provider (Stripe, fake); `None` when online payment is off
+    pub payments: Option<Gateway>,
 }

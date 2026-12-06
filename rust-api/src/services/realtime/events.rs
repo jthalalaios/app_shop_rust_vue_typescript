@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::{
     chat::ChatMessage,
+    order::OrderStatus,
+    payment::PaymentStatus,
     support::{Conversation, SupportMessage},
 };
 
@@ -56,6 +58,9 @@ pub enum Event {
     /// Role or status changed: connections re-authenticate to pick up new permissions
     #[serde(rename = "session.changed")]
     SessionChanged {},
+    /// A payment of this user moved (paid, declined, refunded): the order page refreshes
+    #[serde(rename = "payment.updated")]
+    PaymentUpdated { order_id: i64, payment_id: i64, status: PaymentStatus, order_status: OrderStatus },
     /// Exchange rates or offered currencies changed: clients reload `/currencies`
     #[serde(rename = "currencies.updated")]
     CurrenciesUpdated {},

@@ -63,8 +63,10 @@ pub async fn store(
     user.authorize(Permission::OrdersCreate)?;
     state.limiter.hit(&format!("orders:{}", user.id), 10, 60, OnError::Allow).await?;
 
-    // A retried checkout (double click, flaky network) returns the first order, never a second
-    let idem_key = idempotency_key(&headers)?.map(|k| cache::key(format_args!("idem:order:{}:{k}", user.id)));
+    // A retried checkout (double click, flaky network) returns the first order, never a second.
+    // Redis answers repeats fast; the database (unique key per user) is the guarantee.
+    let raw_key = idempotency_key(&headers)?;
+    let idem_key = raw_key.as_deref().map(|k| cache::key(format_args!("idem:order:{}:{k}", user.id)));
     if let Some(key) = &idem_key {
         let mut conn = state.cache.conn();
         let claimed: redis::RedisResult<Option<String>> =
@@ -98,9 +100,9 @@ pub async fn store(
     };
 
     let pricing = orders::Pricing { currency: req.currency.as_deref(), expected_rate: req.expected_rate.as_deref() };
-    let placed = orders::place(&state, user.id, &lines, &shipping, pricing).await;
+    let placed = orders::place(&state, user.id, &lines, &shipping, pricing, raw_key.as_deref()).await;
     let mut conn = state.cache.conn();
-    let (order_id, product_ids) = match placed {
+    let orders::Placed { order_id, product_ids, replayed } = match placed {
         Ok(v) => v,
         Err(e) => {
             if let Some(key) = &idem_key {
@@ -112,6 +114,9 @@ pub async fn store(
     if let Some(key) = &idem_key {
         let _: redis::RedisResult<()> =
             redis::cmd("SET").arg(key).arg(order_id).arg("EX").arg(IDEMPOTENCY_TTL).query_async(&mut conn).await;
+    }
+    if replayed {
+        return Ok((StatusCode::OK, Json(load(&state, order_id).await?)));
     }
     forget_products(&state, &product_ids).await;
     tracing::info!(user_id = user.id, order_id, "order placed");
@@ -138,8 +143,8 @@ pub async fn show(State(state): State<AppState>, user: AuthUser, Id(id): Id) -> 
 }
 
 pub async fn cancel(State(state): State<AppState>, user: AuthUser, Id(id): Id) -> AppResult<Json<OrderResource>> {
-    let restored = orders::transition(&state, id, OrderStatus::Cancelled, Actor::Customer(user.id)).await?;
-    forget_products(&state, &restored).await;
+    let done = orders::transition(&state, id, OrderStatus::Cancelled, Actor::Customer(user.id)).await?;
+    forget_products(&state, &done.restored).await;
     tracing::info!(user_id = user.id, order_id = id, "order cancelled by customer");
     Ok(Json(load(&state, id).await?))
 }

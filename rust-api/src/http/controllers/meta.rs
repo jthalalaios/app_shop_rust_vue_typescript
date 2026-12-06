@@ -16,6 +16,16 @@ pub struct Meta {
     pub locales: Vec<&'static str>,
     pub google_login: bool,
     pub chat_cooldown_seconds: u64,
+    pub payments: PaymentsMeta,
+}
+
+/// What the SPA needs to take payments: which provider, and its public key (Stripe.js)
+#[derive(Serialize)]
+pub struct PaymentsMeta {
+    pub enabled: bool,
+    pub provider: Option<&'static str>,
+    pub publishable_key: Option<String>,
+    pub livemode: bool,
 }
 
 pub async fn show(State(state): State<AppState>) -> AppResult<Json<Meta>> {
@@ -25,5 +35,11 @@ pub async fn show(State(state): State<AppState>) -> AppResult<Json<Meta>> {
         locales: Locale::ALL.iter().map(|l| l.as_str()).collect(),
         google_login: state.config.google.is_some(),
         chat_cooldown_seconds: state.config.chat_cooldown_secs,
+        payments: PaymentsMeta {
+            enabled: state.payments.is_some(),
+            provider: state.payments.as_ref().map(|g| g.name()),
+            publishable_key: state.payments.as_ref().and_then(|g| g.publishable_key()).map(str::to_owned),
+            livemode: state.payments.as_ref().is_some_and(|g| g.livemode()),
+        },
     }))
 }

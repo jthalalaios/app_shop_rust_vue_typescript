@@ -7,13 +7,14 @@
 
 use axum::{
     Router,
+    extract::DefaultBodyLimit,
     middleware::from_fn_with_state,
     routing::{delete, get, patch, post, put},
 };
 
 use crate::{
     http::{
-        controllers::{admin, auth, catalog, chat, currencies, meta, oauth, orders, realtime, support},
+        controllers::{admin, auth, catalog, chat, currencies, meta, oauth, orders, payments, realtime, support},
         middleware::auth::{authenticate, require_permission},
     },
     policies::Permission,
@@ -40,6 +41,11 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/products", get(catalog::products))
         .route("/products/{id}", get(catalog::product))
         .route("/currencies", get(currencies::index))
+        // Payment provider callbacks: authenticated by the provider's signature, not a token
+        .route(
+            "/payments/webhooks/{provider}",
+            post(payments::webhook).layer(DefaultBodyLimit::max(payments::WEBHOOK_MAX_BODY_BYTES)),
+        )
         // Authenticated by its single-use ticket (browsers cannot send headers on a WebSocket)
         .route("/ws", get(realtime::connect));
 
@@ -56,6 +62,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .route("/orders", get(orders::index).post(orders::store))
         .route("/orders/{id}", get(orders::show))
         .route("/orders/{id}/cancel", post(orders::cancel))
+        .route("/orders/{id}/payment", get(payments::show).post(payments::store))
         .route("/realtime/ticket", post(realtime::ticket))
         .route("/chat/messages", get(chat::history))
         .route("/support/conversations", get(support::index).post(support::store))
@@ -94,9 +101,12 @@ pub fn routes(state: AppState) -> Router<AppState> {
         Permission::OrdersViewAll,
     );
     let orders_manage = can(
-        Router::new().route("/admin/orders/{id}/status", patch(admin::orders::update_status)),
+        Router::new()
+            .route("/admin/orders/{id}/status", patch(admin::orders::update_status))
+            .route("/admin/payments/{id}/sync", post(payments::admin_sync)),
         Permission::OrdersUpdateStatus,
     );
+    let payments_view = can(Router::new().route("/admin/payments", get(payments::admin_index)), Permission::OrdersViewAll);
 
     let dashboard = can(Router::new().route("/admin/dashboard", get(admin::dashboard::stats)), Permission::DashboardView);
 
@@ -108,6 +118,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
         .merge(catalog_admin)
         .merge(orders_view)
         .merge(orders_manage)
+        .merge(payments_view)
         .merge(dashboard)
         .merge(users_view)
         .merge(users_manage)

@@ -8,6 +8,7 @@ use validator::{Validate, ValidationError};
 use crate::{
     models::{
         order::OrderStatus,
+        payment::PaymentStatus,
         product::{ProductSort, Visibility},
         support::{ConversationStatus, SupportScope},
     },
@@ -344,6 +345,49 @@ pub struct UpdateOrderStatusRequest {
 
 impl FormRequest for UpdateOrderStatusRequest {}
 
+// --------------------------------------------------------------------------- payments
+
+/// A payment provider's name as stored and routed (`stripe`): `[a-z][a-z0-9_]{1,31}`
+pub fn is_provider_name(raw: &str) -> bool {
+    (2..=32).contains(&raw.len())
+        && raw.as_bytes()[0].is_ascii_lowercase()
+        && raw.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn provider_name(raw: &str) -> Result<(), ValidationError> {
+    if is_provider_name(raw) {
+        Ok(())
+    } else {
+        Err(ValidationError::new("provider").with_message("validation.provider_invalid".into()))
+    }
+}
+
+/// Back office payment list
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct PaymentIndexQuery {
+    pub page: Option<u32>,
+    pub per_page: Option<u32>,
+    pub status: Option<PaymentStatus>,
+    #[validate(custom(function = "provider_name"))]
+    pub provider: Option<String>,
+    #[validate(range(min = 1, message = "validation.order_invalid"))]
+    pub order_id: Option<i64>,
+    #[validate(range(min = 1, message = "validation.user_invalid"))]
+    pub user_id: Option<i64>,
+    /// Only payments still owed a refund (`true`): the ones to watch
+    pub refund_due: Option<bool>,
+}
+
+impl FormRequest for PaymentIndexQuery {
+    fn prepare(&mut self) {
+        trim_opt(&mut self.provider);
+        if let Some(p) = self.provider.as_mut() {
+            p.make_ascii_lowercase();
+        }
+    }
+}
+
 // ------------------------------------------------------------------------------ users
 
 #[derive(Debug, Deserialize, Validate)]
@@ -521,6 +565,25 @@ mod tests {
                 .unwrap();
         bad.prepare();
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn payment_filters_are_validated() {
+        let mut q: PaymentIndexQuery =
+            serde_json::from_str(r#"{"status":"requires_action","provider":" Stripe ","order_id":4,"refund_due":true}"#).unwrap();
+        q.prepare();
+        assert!(q.validate().is_ok());
+        assert_eq!(q.provider.as_deref(), Some("stripe"));
+        assert_eq!(q.status, Some(PaymentStatus::RequiresAction));
+
+        for bad in [r#"{"provider":"str ipe"}"#, r#"{"provider":"1stripe"}"#, r#"{"order_id":0}"#, r#"{"user_id":-3}"#] {
+            let mut q: PaymentIndexQuery = serde_json::from_str(bad).unwrap();
+            q.prepare();
+            assert!(q.validate().is_err(), "{bad}");
+        }
+        assert!(serde_json::from_str::<PaymentIndexQuery>(r#"{"status":"paid"}"#).is_err());
+        assert!(serde_json::from_str::<PaymentIndexQuery>(r#"{"amount":1}"#).is_err());
+        assert!(is_provider_name("stripe") && is_provider_name("fake") && !is_provider_name("s") && !is_provider_name("Stripe"));
     }
 
     #[test]

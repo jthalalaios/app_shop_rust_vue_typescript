@@ -101,6 +101,41 @@ pub struct MailConfig {
     pub verification_ttl: Duration,
 }
 
+/// Stripe (dashboard -> Developers -> API keys / Webhooks)
+#[derive(Clone)]
+pub struct StripeConfig {
+    /// `sk_...` (or a restricted `rk_...` key): server side only, never logged or sent to clients
+    pub secret_key: String,
+    /// `pk_...`: public, the SPA loads Stripe.js with it
+    pub publishable_key: String,
+    /// `whsec_...`: signs the webhooks Stripe sends to `/api/v1/payments/webhooks/stripe`
+    pub webhook_secret: String,
+    pub api_url: String,
+    /// Pinned API version (`2025-03-31.basil`); `None`: the account's default
+    pub api_version: Option<String>,
+}
+
+impl StripeConfig {
+    /// Live keys move real money; test keys only simulated money
+    pub fn livemode(&self) -> bool {
+        is_live_key(&self.secret_key)
+    }
+}
+
+/// Which payment service provider takes payments
+#[derive(Clone)]
+pub enum PaymentProviderConfig {
+    Stripe(StripeConfig),
+    /// Every payment succeeds at once, no money moves (development and staging only)
+    Fake,
+}
+
+#[derive(Clone)]
+pub struct PaymentConfig {
+    /// `None`: online payment is switched off (orders stay pending until staff mark them paid)
+    pub provider: Option<PaymentProviderConfig>,
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub app_name: String,
@@ -140,6 +175,7 @@ pub struct Config {
     /// Minimum seconds between two global chat messages of the same user
     pub chat_cooldown_secs: u64,
     pub mail: MailConfig,
+    pub payments: PaymentConfig,
 }
 
 impl std::fmt::Debug for Config {
@@ -156,6 +192,7 @@ impl std::fmt::Debug for Config {
             .field("google_login", &self.google.is_some())
             .field("exchange_rates_enabled", &self.exchange_rates.api_key.is_some())
             .field("mail", &self.mail)
+            .field("payments", &self.payments)
             .finish_non_exhaustive()
     }
 }
@@ -177,6 +214,22 @@ impl std::fmt::Debug for MailConfig {
             d.field("fallback", &format_args!("{}:{}", fallback.host, fallback.port));
         }
         d.field("from", &self.from_address).finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for PaymentConfig {
+    // Never a key: only which provider, and whether it moves real money
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("PaymentConfig");
+        match &self.provider {
+            None => d.field("provider", &"disabled"),
+            Some(PaymentProviderConfig::Fake) => d.field("provider", &"fake"),
+            Some(PaymentProviderConfig::Stripe(stripe)) => d
+                .field("provider", &"stripe")
+                .field("livemode", &stripe.livemode())
+                .field("api_version", &stripe.api_version.as_deref().unwrap_or("account default")),
+        };
+        d.finish()
     }
 }
 
@@ -343,6 +396,87 @@ fn fallback_smtp(app_env: AppEnv, transport: &MailTransport, host: Option<String
     })
 }
 
+fn is_live_key(key: &str) -> bool {
+    key.starts_with("sk_live_") || key.starts_with("rk_live_") || key.starts_with("pk_live_")
+}
+
+/// A Stripe key: one of `prefixes`, then only `[A-Za-z0-9_]`, of a sane length
+fn stripe_key(name: &str, value: &str, prefixes: &[&str]) -> Result<()> {
+    let known = prefixes.iter().any(|p| value.starts_with(p));
+    let shaped = (16..=255).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if !known || !shaped {
+        bail!("{name} is not a Stripe key (expected {})", prefixes.join(", "));
+    }
+    Ok(())
+}
+
+/// Validated Stripe settings. Test keys never take payments in production (goods would ship
+/// without money), live keys never run in development (real cards would be charged).
+fn stripe_config(
+    app_env: AppEnv,
+    secret_key: Option<String>,
+    publishable_key: Option<String>,
+    webhook_secret: Option<String>,
+    api_url: Option<String>,
+    api_version: Option<String>,
+) -> Result<StripeConfig> {
+    let secret_key = secret_key.context("PAYMENT_PROVIDER=stripe requires STRIPE_SECRET_KEY")?;
+    let publishable_key = publishable_key.context("PAYMENT_PROVIDER=stripe requires STRIPE_PUBLISHABLE_KEY")?;
+    let webhook_secret = webhook_secret.context(
+        "PAYMENT_PROVIDER=stripe requires STRIPE_WEBHOOK_SECRET (payments are confirmed by webhooks; \
+         Stripe dashboard -> Developers -> Webhooks, or `stripe listen` locally)",
+    )?;
+    stripe_key("STRIPE_SECRET_KEY", &secret_key, &["sk_test_", "sk_live_", "rk_test_", "rk_live_"])?;
+    stripe_key("STRIPE_PUBLISHABLE_KEY", &publishable_key, &["pk_test_", "pk_live_"])?;
+    stripe_key("STRIPE_WEBHOOK_SECRET", &webhook_secret, &["whsec_"])?;
+
+    let live = is_live_key(&secret_key);
+    if live != is_live_key(&publishable_key) {
+        bail!("STRIPE_SECRET_KEY and STRIPE_PUBLISHABLE_KEY must both be test keys or both be live keys");
+    }
+    if app_env.is_production() && !live {
+        bail!("APP_ENV=production takes real orders: STRIPE_SECRET_KEY must be a live key (sk_live_ / rk_live_)");
+    }
+    if app_env == AppEnv::Development && live {
+        bail!("live Stripe keys charge real cards: use test keys (sk_test_ / pk_test_) in development");
+    }
+
+    let api_url = api_url.unwrap_or_else(|| "https://api.stripe.com".into()).trim_end_matches('/').to_owned();
+    if !api_url.starts_with("https://") || api_url.len() <= "https://".len() {
+        bail!("STRIPE_API_URL must be an https:// URL (the secret key travels with every request)");
+    }
+    if let Some(version) = &api_version {
+        // `2024-06-20` or `2025-03-31.basil`
+        let (date, release) = version.split_once('.').unwrap_or((version, "a"));
+        let date_ok = date.len() == 10
+            && date.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
+        if !date_ok || release.is_empty() || !release.bytes().all(|b| b.is_ascii_lowercase()) {
+            bail!("STRIPE_API_VERSION={version:?} is not a Stripe API version such as 2025-03-31.basil");
+        }
+    }
+    Ok(StripeConfig { secret_key, publishable_key, webhook_secret, api_url, api_version })
+}
+
+fn payment_config(app_env: AppEnv) -> Result<PaymentConfig> {
+    let provider = match var("PAYMENT_PROVIDER").map(|p| p.to_ascii_lowercase()).as_deref() {
+        None | Some("none" | "disabled") => None,
+        Some("fake") if app_env.is_production() => {
+            bail!("PAYMENT_PROVIDER=fake accepts every payment without taking money: not allowed in production")
+        }
+        Some("fake") => Some(PaymentProviderConfig::Fake),
+        Some("stripe") => Some(PaymentProviderConfig::Stripe(stripe_config(
+            app_env,
+            var("STRIPE_SECRET_KEY"),
+            var("STRIPE_PUBLISHABLE_KEY"),
+            var("STRIPE_WEBHOOK_SECRET"),
+            var("STRIPE_API_URL"),
+            var("STRIPE_API_VERSION"),
+        )?)),
+        Some(other) => bail!("PAYMENT_PROVIDER={other:?} must be stripe, fake or none"),
+    };
+    Ok(PaymentConfig { provider })
+}
+
 impl Config {
     pub fn from_env() -> Result<Self> {
         let app_env = match var("APP_ENV").as_deref().unwrap_or("production") {
@@ -457,6 +591,7 @@ impl Config {
         }
 
         let mail = mail_config(app_env, var("APP_NAME").as_deref().unwrap_or("Shop"), &app_url)?;
+        let payments = payment_config(app_env)?;
 
         let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
 
@@ -493,6 +628,7 @@ impl Config {
             exchange_rates,
             chat_cooldown_secs,
             mail,
+            payments,
         })
     }
 
@@ -569,5 +705,74 @@ mod tests {
         assert_eq!(fallback_smtp(AppEnv::Development, &catcher, mailpit(), 1025).unwrap(), None);
         // A URL is not a host
         assert!(fallback_smtp(AppEnv::Development, &gmail(), Some("http://localhost:8025".into()), 1025).is_err());
+    }
+
+    fn stripe(env: AppEnv, secret: &str, publishable: &str, version: Option<&str>) -> Result<StripeConfig> {
+        stripe_config(
+            env,
+            Some(secret.into()),
+            Some(publishable.into()),
+            Some("whsec_0123456789abcdefABCDEF".into()),
+            None,
+            version.map(Into::into),
+        )
+    }
+
+    #[test]
+    fn stripe_keys_are_validated() {
+        let ok = stripe(AppEnv::Development, "sk_test_0123456789abcdef", "pk_test_0123456789abcdef", None).unwrap();
+        assert!(!ok.livemode());
+        assert_eq!(ok.api_url, "https://api.stripe.com");
+        assert!(stripe(AppEnv::Staging, "rk_test_0123456789abcdef", "pk_test_0123456789abcdef", None).is_ok());
+        assert!(stripe(AppEnv::Production, "sk_live_0123456789abcdef", "pk_live_0123456789abcdef", None).unwrap().livemode());
+
+        // Keys swapped, malformed or of mixed modes
+        assert!(stripe(AppEnv::Development, "pk_test_0123456789abcdef", "sk_test_0123456789abcdef", None).is_err());
+        assert!(stripe(AppEnv::Development, "sk_test_0123 456789abcdef", "pk_test_0123456789abcdef", None).is_err());
+        assert!(stripe(AppEnv::Development, "sk_test_", "pk_test_0123456789abcdef", None).is_err());
+        assert!(stripe(AppEnv::Staging, "sk_live_0123456789abcdef", "pk_test_0123456789abcdef", None).is_err());
+        // Test money in production, real money in development
+        assert!(stripe(AppEnv::Production, "sk_test_0123456789abcdef", "pk_test_0123456789abcdef", None).is_err());
+        assert!(stripe(AppEnv::Development, "sk_live_0123456789abcdef", "pk_live_0123456789abcdef", None).is_err());
+        // Every secret is required
+        assert!(
+            stripe_config(
+                AppEnv::Development,
+                Some("sk_test_0123456789abcdef".into()),
+                Some("pk_test_0123456789abcdef".into()),
+                None,
+                None,
+                None
+            )
+            .is_err()
+        );
+        // Plain-text API URL
+        assert!(
+            stripe_config(
+                AppEnv::Development,
+                Some("sk_test_0123456789abcdef".into()),
+                Some("pk_test_0123456789abcdef".into()),
+                Some("whsec_0123456789abcdef".into()),
+                Some("http://api.stripe.com".into()),
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn stripe_api_versions() {
+        for ok in ["2024-06-20", "2025-03-31.basil"] {
+            assert!(
+                stripe(AppEnv::Development, "sk_test_0123456789abcdef", "pk_test_0123456789abcdef", Some(ok)).is_ok(),
+                "{ok}"
+            );
+        }
+        for bad in ["latest", "2025-3-31", "2025-03-31.", "2025-03-31.Basil", "2025/03/31"] {
+            assert!(
+                stripe(AppEnv::Development, "sk_test_0123456789abcdef", "pk_test_0123456789abcdef", Some(bad)).is_err(),
+                "{bad}"
+            );
+        }
     }
 }

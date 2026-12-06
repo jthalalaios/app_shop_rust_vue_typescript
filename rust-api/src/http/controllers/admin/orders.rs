@@ -42,8 +42,8 @@ pub async fn update_status(
     Id(id): Id,
     ValidatedJson(req): ValidatedJson<UpdateOrderStatusRequest>,
 ) -> AppResult<Json<OrderResource>> {
-    let restored = orders::transition(&state, id, req.status, Actor::Staff).await?;
-    forget_products(&state, &restored).await;
+    let done = orders::transition(&state, id, req.status, Actor::Staff).await?;
+    forget_products(&state, &done.restored).await;
     tracing::info!(user_id = user.id, order_id = id, status = req.status.as_str(), "order status changed");
     Ok(Json(load(&state, id).await?))
 }

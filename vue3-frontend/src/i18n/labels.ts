@@ -1,12 +1,13 @@
 // Labels for API enums (roles, statuses), typed so a new enum value without a translation
 // fails the typecheck.
 
-import type { ConversationStatus, OrderStatus, Role } from '@/api/types'
+import type { ConversationStatus, OrderStatus, PaymentStatus, Role } from '@/api/types'
 
 import { intlTag, t } from './index'
 
 export const roleLabel = (role: Role): string => t(`roles.${role}` as const)
 export const orderStatusLabel = (status: OrderStatus): string => t(`order_status.${status}` as const)
+export const paymentStatusLabel = (status: PaymentStatus): string => t(`payment_status.${status}` as const)
 const currencyNames = new Map<string, Intl.DisplayNames | null>()
 
 /**

@@ -18,6 +18,7 @@ import type {
   Order,
   OrderStatus,
   Paginated,
+  Payment,
   Product,
   ProductInput,
   Profile,
@@ -98,6 +99,13 @@ export const ordersApi = {
   list: (query: { page?: number; status?: OrderStatus }) => http.get<Paginated<Order>>('/orders', query),
   get: (id: number) => http.get<Order>(`/orders/${id}`),
   cancel: (id: number) => http.post<Order>(`/orders/${id}/cancel`),
+}
+
+export const paymentsApi = {
+  /** Starts paying the order, or resumes (and refreshes) its payment: safe to repeat */
+  start: (orderId: number) => http.post<Payment>(`/orders/${orderId}/payment`),
+  /** The order's latest payment (404: none yet) */
+  get: (orderId: number) => http.get<Payment>(`/orders/${orderId}/payment`),
 }
 
 export const adminApi = {

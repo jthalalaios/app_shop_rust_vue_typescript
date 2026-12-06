@@ -6,6 +6,7 @@ import { ApiError } from '@/api/http'
 import type { Order } from '@/api/types'
 import { Permission } from '@/auth/permissions'
 import EmptyState from '@/components/EmptyState.vue'
+import PaymentPanel from '@/components/PaymentPanel.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import { t } from '@/i18n'
 import { orderStatusLabel } from '@/i18n/labels'
@@ -31,19 +32,17 @@ const canAskHelp = computed(() => isOwner.value && auth.can(Permission.SupportCr
 /** Charged in another currency than the base: show the locked-in rate and the base amount */
 const converted = computed(() => order.value !== null && order.value.currency !== currency.baseCode)
 
-watch(
-  () => props.id,
-  async (id) => {
-    notFound.value = false
-    try {
-      order.value = await ordersApi.get(id)
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 404) notFound.value = true
-      else toast.error(err, t('order.load_failed'))
-    }
-  },
-  { immediate: true },
-)
+async function load(id: number): Promise<void> {
+  notFound.value = false
+  try {
+    order.value = await ordersApi.get(id)
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) notFound.value = true
+    else toast.error(err, t('order.load_failed'))
+  }
+}
+
+watch(() => props.id, load, { immediate: true })
 
 async function cancel(): Promise<void> {
   if (!order.value || !window.confirm(t('order.cancel_confirm'))) return
@@ -129,16 +128,20 @@ async function cancel(): Promise<void> {
           </p>
         </section>
 
-        <aside class="card">
-          <div class="card-body">
-            <h2 class="card-title">{{ $t('order.shipping_to') }}</h2>
-            <address>
-              <strong>{{ order.shipping_name }}</strong><br />
-              {{ order.shipping_address }}<br />
-              {{ order.shipping_postal_code }} {{ order.shipping_city }}
-            </address>
-            <p v-if="order.notes" class="muted notes">“{{ order.notes }}”</p>
-            <p v-if="!isOwner" class="muted small">{{ $t('order.customer', { name: order.user_name, email: order.user_email }) }}</p>
+        <aside>
+          <!-- Keyed by order: navigating between orders starts a fresh payment form -->
+          <PaymentPanel :key="order.id" :order="order" @changed="load(order.id)" />
+          <div class="card">
+            <div class="card-body">
+              <h2 class="card-title">{{ $t('order.shipping_to') }}</h2>
+              <address>
+                <strong>{{ order.shipping_name }}</strong><br />
+                {{ order.shipping_address }}<br />
+                {{ order.shipping_postal_code }} {{ order.shipping_city }}
+              </address>
+              <p v-if="order.notes" class="muted notes">“{{ order.notes }}”</p>
+              <p v-if="!isOwner" class="muted small">{{ $t('order.customer', { name: order.user_name, email: order.user_email }) }}</p>
+            </div>
           </div>
         </aside>
       </div>

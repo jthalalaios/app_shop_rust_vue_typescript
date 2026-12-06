@@ -8,6 +8,7 @@ use crate::{
     http::middleware::auth::AuthUser,
     models::{
         order::{Order, OrderItem},
+        payment::Payment,
         user::User,
     },
     policies::{Permission, Role},
@@ -121,4 +122,13 @@ pub struct ProfileResource {
     #[serde(flatten)]
     pub user: UserResource,
     pub google_linked: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PaymentResource {
+    #[serde(flatten)]
+    pub payment: Payment,
+    /// For the payer's browser only (Stripe.js `confirmPayment`), while something is left to do
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
 }

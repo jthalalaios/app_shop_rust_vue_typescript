@@ -33,8 +33,13 @@ with a Laravel-style structure, and the storefront and back office are a **Vue 3
 - **Live chat over WebSockets**: a community chat (one message every 10 s, mute/unmute
   moderation) and order support, where a customer opens a conversation about an order and an
   operator accepts it from a live queue with notifications.
+- **Online payments**: Stripe (cards, 3-D Secure, wallets through the Payment Element) behind a
+  pluggable provider interface, with a `fake` provider for development. Signed webhooks, no
+  double charges (database-enforced), automatic refunds when a paid order is cancelled, and a
+  reconciler that catches up on missed webhooks.
 - **Safe checkout**: row locks in a fixed order, automatic retries on lock conflicts, idempotency
-  keys, optimistic locking for admin edits, and every error returned to the UI with a message.
+  keys (in Redis and in the database), optimistic locking for admin edits, and every error
+  returned to the UI with a message.
 - **Security**: revocable bearer tokens (only hashes stored), Argon2id passwords, Redis rate
   limiting, strict input validation, CSP and other security headers, non-root read-only containers.
 - **Performance**: Redis-cached catalog with instant invalidation, and indexed search and
@@ -101,6 +106,10 @@ Mailpit.
 | `EXCHANGE_RATE_REFRESH_MINUTES` | `60` | How often the rate job fetches rates (15 to 10080). Hourly uses 720 of the free plan's 1,500 requests a month. A failed fetch is retried after 1 minute, 1 hour, 2 hours and 1 day (then daily); the previous rates stay in use meanwhile. |
 | `EXCHANGE_RATE_MAX_AGE_HOURS` | `48` | A currency whose rate is older than this is hidden until the next refresh. Must be longer than the interval plus the whole retry ladder (about 28 hours with the defaults); startup refuses otherwise. |
 | `CHAT_COOLDOWN_SECONDS` | `10` | Minimum time between two messages of the same user in the community chat. |
+| `PAYMENT_PROVIDER` | `fake` (Compose), `none` (otherwise) | `stripe`, `fake` (every payment succeeds, no money moves; refused in production) or `none`. |
+| `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY` | empty | Required with `stripe`. Test keys outside production, live keys in production (startup refuses otherwise). |
+| `STRIPE_WEBHOOK_SECRET` | empty | Required with `stripe`: the `whsec_...` secret of the webhook endpoint `<APP_URL>/api/v1/payments/webhooks/stripe` (locally: from `stripe listen`). |
+| `STRIPE_API_VERSION` | account default | Optional pinned Stripe API version, e.g. `2025-03-31.basil`. |
 | `MAIL_HOST` | `mailpit` | SMTP server. Gmail: `smtp.gmail.com`. Required in production. |
 | `MAIL_USERNAME`, `MAIL_PASSWORD` | empty | SMTP login. Gmail: the address and a Google App Password. Set both, or neither. |
 | `MAIL_PORT`, `MAIL_ENCRYPTION` | `587`, `starttls` (`1025`, `none` for Mailpit) | `starttls`, `tls` (port 465) or `none`. `none` is only allowed in development. |

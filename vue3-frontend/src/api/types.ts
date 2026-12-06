@@ -10,6 +10,7 @@ export type Role = 'user' | 'operator' | 'admin'
 export const ROLES: readonly Role[] = ['user', 'operator', 'admin']
 
 export type OrderStatus = 'pending' | 'paid' | 'shipped' | 'delivered' | 'cancelled'
+export type PaymentStatus = 'pending' | 'requires_action' | 'processing' | 'succeeded' | 'failed' | 'cancelled' | 'refunded'
 export const ORDER_STATUSES: readonly OrderStatus[] = ['pending', 'paid', 'shipped', 'delivered', 'cancelled']
 
 /** Mirrors OrderStatus::can_become in the API (the API enforces it; this only drives the UI) */
@@ -175,6 +176,44 @@ export interface Order {
   items?: OrderItem[]
 }
 
+/** A payment of an order (the API's ledger; the provider is the source of truth) */
+export interface Payment {
+  id: number
+  order_id: number
+  user_id: number
+  /** 'stripe' | 'fake' | ... */
+  provider: string
+  provider_payment_id: string | null
+  status: PaymentStatus
+  amount_minor: number
+  currency: string
+  currency_minor_unit: number
+  amount_refunded_minor: number
+  /** Succeeded but cannot pay its order: being refunded */
+  refund_due: boolean
+  /** The last decline while the customer may still retry */
+  failure_code: string | null
+  failure_message: string | null
+  last_synced_at: string | null
+  succeeded_at: string | null
+  failed_at: string | null
+  cancelled_at: string | null
+  refunded_at: string | null
+  created_at: string
+  updated_at: string
+  /** Only in the payer's own start / resume response, while something is left to do */
+  client_secret?: string
+}
+
+export interface PaymentsMeta {
+  enabled: boolean
+  provider: string | null
+  /** Stripe.js key (public) */
+  publishable_key: string | null
+  /** Real money (live keys) or test mode */
+  livemode: boolean
+}
+
 export interface CreateOrderInput {
   items: { product_id: number; quantity: number }[]
   shipping_name: string
@@ -208,6 +247,7 @@ export interface Meta {
   locales: Locale[]
   google_login: boolean
   chat_cooldown_seconds: number
+  payments: PaymentsMeta
 }
 
 export interface Currency {

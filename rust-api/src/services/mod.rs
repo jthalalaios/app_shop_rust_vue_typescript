@@ -7,6 +7,7 @@ pub mod google;
 pub mod mail;
 pub mod orders;
 pub mod passwords;
+pub mod payments;
 pub mod rate_limiter;
 pub mod realtime;
 pub mod support;

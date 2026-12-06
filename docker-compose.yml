@@ -62,6 +62,13 @@ x-api-env: &api-env
   # it must be off with APP_ENV=production.
   MAIL_FALLBACK_HOST: ${MAIL_FALLBACK_HOST-mailpit}
   MAIL_FALLBACK_PORT: ${MAIL_FALLBACK_PORT:-1025}
+  # Online payment. Default: the fake provider (every payment succeeds, no money moves).
+  # Stripe test mode: PAYMENT_PROVIDER=stripe plus the three STRIPE_* keys (see .env.example)
+  PAYMENT_PROVIDER: ${PAYMENT_PROVIDER:-fake}
+  STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+  STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY:-}
+  STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+  STRIPE_API_VERSION: ${STRIPE_API_VERSION:-}
 
 services:
   api:

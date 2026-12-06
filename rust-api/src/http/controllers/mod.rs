@@ -7,6 +7,7 @@ pub mod health;
 pub mod meta;
 pub mod oauth;
 pub mod orders;
+pub mod payments;
 pub mod realtime;
 pub mod support;
 

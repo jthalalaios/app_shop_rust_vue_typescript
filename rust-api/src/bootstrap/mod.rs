@@ -38,6 +38,7 @@ use crate::{
         email_verification, exchange_rates,
         mail::{self, Mail},
         passwords::Passwords,
+        payments::{self, Gateway},
         rate_limiter::RateLimiter,
         realtime::hub::Hub,
     },
@@ -111,9 +112,11 @@ pub async fn build_state(config: Config) -> Result<AppState> {
     let redis = connect_redis(&config).await?;
     // Pub/sub needs its own dedicated connection (the multiplexed manager cannot subscribe)
     let pubsub_client = redis::Client::open(config.redis_url.as_str()).context("invalid Redis settings")?;
+    let http = http_client(&config)?;
     Ok(AppState {
         passwords: Passwords::new(config.hash_concurrency)?,
-        http: http_client(&config)?,
+        payments: Gateway::from_config(&config.payments, &http),
+        http,
         mail: Mail::new(&config)?,
         config: Arc::new(config),
         db,
@@ -212,7 +215,7 @@ pub fn router(state: AppState) -> Router {
 }
 
 /// One replica per hour does the housekeeping (a Redis lock elects it): expired tokens,
-/// never-verified registrations, delivered emails past retention
+/// never-verified registrations, delivered emails past retention, old payment webhooks
 fn spawn_maintenance(state: &AppState) {
     let db = state.db.clone();
     let cache = state.cache.clone();
@@ -235,6 +238,11 @@ fn spawn_maintenance(state: &AppState) {
                 Ok((0, 0)) => {}
                 Ok((users, emails)) => tracing::info!(users, emails, "pruned unverified registrations and old emails"),
                 Err(e) => tracing::warn!(error = %e, "email housekeeping failed"),
+            }
+            match payments::prune_events(&db).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(deleted = n, "pruned old payment webhooks"),
+                Err(e) => tracing::warn!(error = %e, "payment webhook pruning failed"),
             }
         }
     });
@@ -277,9 +285,17 @@ pub async fn serve(config: Config) -> Result<()> {
     mail::spawn_worker(&state);
     state.hub.spawn_subscriber();
     exchange_rates::spawn_scheduler(&state);
+    payments::spawn_reconciler(&state);
 
     let listener = TcpListener::bind(addr).await.with_context(|| format!("cannot listen on {addr}"))?;
-    tracing::info!(%addr, app = %state.config.app_name, env = ?state.config.app_env, mail = ?state.config.mail, "API listening");
+    tracing::info!(
+        %addr,
+        app = %state.config.app_name,
+        env = ?state.config.app_env,
+        mail = ?state.config.mail,
+        payments = ?state.config.payments,
+        "API listening"
+    );
     axum::serve(listener, router(state).into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(shutdown_signal())
         .await

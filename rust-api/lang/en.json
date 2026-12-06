@@ -67,6 +67,17 @@
   "orders.total_too_large": "Order total is too large.",
   "orders.unavailable": "This product is no longer available.",
 
+  "payments.amount_too_large": "This order is too large to be paid online. Please contact support.",
+  "payments.amount_too_small": "This order is below the minimum amount that can be paid online.",
+  "payments.currency_unsupported": "Online payment is not available in this order's currency.",
+  "payments.disabled": "Online payment is not available right now.",
+  "payments.nothing_to_pay": "There is nothing to pay for this order.",
+  "payments.order_not_payable": "Only pending orders can be paid.",
+  "payments.processing": "A payment for this order is still being processed. Please try again once it completes.",
+  "payments.provider_unavailable": "The payment service did not answer. Nothing was charged twice: please try again in a moment.",
+  "payments.rejected": "The payment service refused this payment. Please try again or contact support.",
+  "payments.webhook_invalid": "Invalid or unauthenticated webhook.",
+
   "products.stale": "This product was changed by someone else (or stock was sold) since you opened it. Reload and try again.",
 
   "realtime.frame_invalid": "Unrecognised message.",
@@ -120,6 +131,7 @@
   "validation.price_between": "The price must be between 0 and 1,000,000.00.",
   "validation.product_invalid": "The product is invalid.",
   "validation.product_name_between": "The name must be between 2 and 200 characters.",
+  "validation.provider_invalid": "Unknown payment provider.",
   "validation.quantity_between": "The quantity must be between 1 and 100.",
   "validation.query_invalid": "The query string is invalid: {detail}",
   "validation.rate_invalid": "The exchange rate must be a positive decimal number.",

@@ -1,5 +1,8 @@
 //! Checkout and order lifecycle. Each runs in one transaction with row locks:
 //!
+//! * a customer's checkouts are serialised by a transaction-scoped advisory lock on the user,
+//!   and an `Idempotency-Key` is unique per user in `orders`: a retried checkout returns the
+//!   first order even when Redis (the fast path in the controller) is down;
 //! * products are locked `FOR UPDATE` in ascending id order, so two checkouts touching the
 //!   same products queue instead of deadlocking, and stock can never be oversold (the
 //!   `stock >= 0` CHECK is the backstop, reported as a stock conflict, never a 500);
@@ -8,6 +11,10 @@
 //! * prices are read from the database, never trusted from the client, and converted to the
 //!   checkout currency in SQL with exact NUMERIC arithmetic; the order snapshots the rate;
 //! * cancelling puts the stock back, in the same transaction as the status change;
+//! * the lock order is orders -> payments -> products everywhere (payments use the same), so
+//!   a status change and a payment confirmation of one order queue instead of deadlocking. An
+//!   order whose payment is being processed cannot leave `pending`; a cancelled order's
+//!   successful payment is flagged for refund in the same transaction;
 //! * every stock change bumps `products.version`, so a back-office edit made from a form
 //!   loaded before the sale is refused instead of resurrecting sold stock.
 
@@ -16,7 +23,8 @@ use std::collections::BTreeMap;
 use sqlx::FromRow;
 
 use crate::{
-    models::{currency::Currency, order::OrderStatus},
+    models::{currency::Currency, order::OrderStatus, payment::PaymentStatus},
+    services::payments,
     state::AppState,
     support::{
         db,
@@ -77,21 +85,31 @@ fn total_too_large() -> AppError {
     AppError::BadRequest(Msg::new("orders.total_too_large"))
 }
 
-/// Places an order; returns its id and the products whose stock changed
+/// A checkout's result
+pub struct Placed {
+    pub order_id: i64,
+    /// Products whose stock changed (their cached pages are stale)
+    pub product_ids: Vec<i64>,
+    /// The Idempotency-Key was seen before: this is the first checkout's order, nothing changed
+    pub replayed: bool,
+}
+
+/// Places an order (or, for a repeated `idempotency_key`, returns the one placed first)
 pub async fn place(
     state: &AppState,
     user_id: i64,
     lines: &[Line],
     shipping: &Shipping,
     pricing: Pricing<'_>,
-) -> AppResult<(i64, Vec<i64>)> {
+    idempotency_key: Option<&str>,
+) -> AppResult<Placed> {
     // Merge duplicate products (quantities add up); BTreeMap also sorts by id = lock order
     let mut merged: BTreeMap<i64, (usize, i32)> = BTreeMap::new();
     for line in lines {
         let entry = merged.entry(line.product_id).or_insert((line.index, 0));
         entry.1 = entry.1.saturating_add(line.quantity);
     }
-    db::retry("orders.place", || place_once(state, user_id, &merged, shipping, pricing)).await
+    db::retry("orders.place", || place_once(state, user_id, &merged, shipping, pricing, idempotency_key)).await
 }
 
 async fn place_once(
@@ -100,9 +118,28 @@ async fn place_once(
     merged: &BTreeMap<i64, (usize, i32)>,
     shipping: &Shipping,
     pricing: Pricing<'_>,
-) -> AppResult<(i64, Vec<i64>)> {
+    idempotency_key: Option<&str>,
+) -> AppResult<Placed> {
     let ids: Vec<i64> = merged.keys().copied().collect();
     let mut tx = db::begin(&state.db).await?;
+
+    // One checkout per customer at a time (released at commit / rollback). Other customers are
+    // never blocked; double clicks and retries of this one queue here.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('checkout:' || $1::text, 0))")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    if let Some(key) = idempotency_key {
+        let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM orders WHERE user_id = $1 AND idempotency_key = $2")
+            .bind(user_id)
+            .bind(key)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if let Some(order_id) = existing {
+            tracing::info!(user_id, order_id, "checkout replayed by idempotency key");
+            return Ok(Placed { order_id, product_ids: Vec::new(), replayed: true });
+        }
+    }
 
     let rate = Currency::checkout_rate(&mut tx, pricing.currency, state.config.exchange_rates.max_age)
         .await?
@@ -186,8 +223,8 @@ async fn place_once(
 
     let order_id: i64 = sqlx::query_scalar(
         "INSERT INTO orders (user_id, total_cents, shipping_name, shipping_address, shipping_city, shipping_postal_code, notes,
-                             currency, exchange_rate, currency_minor_unit, currency_total_minor)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $10, $11) RETURNING id",
+                             currency, exchange_rate, currency_minor_unit, currency_total_minor, idempotency_key)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::numeric, $10, $11, $12) RETURNING id",
     )
     .bind(user_id)
     .bind(total)
@@ -200,6 +237,7 @@ async fn place_once(
     .bind(&rate.rate)
     .bind(rate.minor_unit)
     .bind(currency_total)
+    .bind(idempotency_key)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -217,7 +255,7 @@ async fn place_once(
     .await?;
 
     tx.commit().await?;
-    Ok((order_id, ids))
+    Ok(Placed { order_id, product_ids: ids, replayed: false })
 }
 
 /// Who asks for a status change
@@ -229,12 +267,24 @@ pub enum Actor {
     Staff,
 }
 
-/// Moves an order through its lifecycle; returns products whose stock was restored
-pub async fn transition(state: &AppState, order_id: i64, next: OrderStatus, actor: Actor) -> AppResult<Vec<i64>> {
-    db::retry("orders.transition", || transition_once(state, order_id, next, actor)).await
+/// A status change's side effects for the caller to finish
+pub struct Transitioned {
+    /// Products whose stock was restored (their cached pages are stale)
+    pub restored: Vec<i64>,
+    /// The order's live payment, which must now be cancelled or refunded at the provider
+    pub settle_payment: Option<i64>,
 }
 
-async fn transition_once(state: &AppState, order_id: i64, next: OrderStatus, actor: Actor) -> AppResult<Vec<i64>> {
+/// Moves an order through its lifecycle
+pub async fn transition(state: &AppState, order_id: i64, next: OrderStatus, actor: Actor) -> AppResult<Transitioned> {
+    let done = db::retry("orders.transition", || transition_once(state, order_id, next, actor)).await?;
+    if let Some(payment_id) = done.settle_payment {
+        payments::settle_in_background(state, payment_id);
+    }
+    Ok(done)
+}
+
+async fn transition_once(state: &AppState, order_id: i64, next: OrderStatus, actor: Actor) -> AppResult<Transitioned> {
     let mut tx = db::begin(&state.db).await?;
     let row: Option<(i64, String)> = sqlx::query_as("SELECT user_id, status FROM orders WHERE id = $1 FOR UPDATE")
         .bind(order_id)
@@ -256,6 +306,35 @@ async fn transition_once(state: &AppState, order_id: i64, next: OrderStatus, act
         return Err(AppError::Conflict(
             Msg::new("orders.invalid_transition").arg("from", current.as_str()).arg("to", next.as_str()),
         ));
+    }
+
+    // Same lock order as payments: orders -> payments -> products
+    let live: Option<(i64, String)> = sqlx::query_as(
+        "SELECT id, status FROM payments
+          WHERE order_id = $1 AND status IN ('pending', 'requires_action', 'processing', 'succeeded')
+          FOR UPDATE",
+    )
+    .bind(order_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let live = live.map(|(id, status)| (id, PaymentStatus::parse(&status).unwrap_or(PaymentStatus::Failed)));
+    let mut settle_payment = None;
+    if let Some((payment_id, payment_status)) = live {
+        if payment_status == PaymentStatus::Processing {
+            // The bank has not answered yet: wait for the outcome rather than guess it
+            return Err(AppError::conflict("payments.processing"));
+        }
+        if next == OrderStatus::Cancelled && payment_status == PaymentStatus::Succeeded {
+            sqlx::query("UPDATE payments SET refund_due = TRUE, updated_at = now() WHERE id = $1")
+                .bind(payment_id)
+                .execute(&mut *tx)
+                .await?;
+            tracing::info!(order_id, payment_id, "order cancelled after payment: refund due");
+            settle_payment = Some(payment_id);
+        } else if payment_status.is_open() {
+            // Leaving `pending` some other way than by this payment: it must not complete anymore
+            settle_payment = Some(payment_id);
+        }
     }
 
     let mut restored = Vec::new();
@@ -284,7 +363,7 @@ async fn transition_once(state: &AppState, order_id: i64, next: OrderStatus, act
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(restored)
+    Ok(Transitioned { restored, settle_payment })
 }
 
 #[cfg(test)]
